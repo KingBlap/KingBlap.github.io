@@ -1449,20 +1449,20 @@
 		<fanart>fanart.jpg</fanart>
   </assets>
   </extension>
-</addon><addon id="plugin.video.otaku" name="Otaku" provider-name="TeamOtaku" version="5.3.6.1">
+</addon><addon id="plugin.video.otaku" name="Otaku" provider-name="TeamOtaku" version="5.3.4">
   <requires>
-    <import addon="xbmc.python" version="3.0.1" />
-    <import addon="script.module.beautifulsoup4" />
-    <import addon="script.module.inputstreamhelper" />
-    <import addon="script.module.pyqrcode" />
-    <import addon="context.otaku" version="1.0.34" />
+    <import addon="xbmc.python" version="3.0.1"/>
+    <import addon="script.module.beautifulsoup4"/>
+    <import addon="script.module.inputstreamhelper"/>
+    <import addon="script.module.pyqrcode"/>
+    <import addon="context.otaku" version="1.0.34"/>
   </requires>
   <extension library="default.py" point="xbmc.python.pluginsource">
         <provides>video</provides>
   </extension>
-  <extension point="xbmc.service" library="service.py" />
+  <extension point="xbmc.service" library="service.py"/>
   <extension point="xbmc.addon.metadata">
-    <reuselanguageinvoker>false</reuselanguageinvoker> 
+    <reuselanguageinvoker>false</reuselanguageinvoker> <!-- You can enable this if you want, expect some instability but much faster menu speeds -->
     <summary lang="en">Otaku video plugin</summary>
     <description lang="en">Otaku is a provider based, streaming software that is tightly
             interwoven with Mal. Otaku provides the freedom to view media from a single menu system from service
