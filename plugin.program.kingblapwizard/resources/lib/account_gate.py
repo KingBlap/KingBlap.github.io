@@ -10,7 +10,10 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from xml.etree import ElementTree
 
+import xbmc
+import xbmcaddon
 import xbmcgui
+import xbmcvfs
 
 from . import alldebrid_login, giptv_login
 
@@ -97,27 +100,48 @@ def clear():
     xbmcgui.Window(10000).clearProperty(SESSION_PROPERTY)
 
 
+def _wait_for_wizard_settings(addon_id):
+    """Wait for Kodi's native save-and-close before writing through the add-on API."""
+    deadline = time.monotonic() + 2
+    while (
+        xbmc.getCondVisibility("Window.IsActive(addonsettings)")
+        and xbmcgui.Window(10140).getProperty("Addon.ID") == addon_id
+    ):
+        if time.monotonic() >= deadline:
+            raise ValueError("Close KingBlap Wizard settings and try linking AllDebrid again.")
+        if xbmc.Monitor().waitForAbort(0.1):
+            return False
+    return True
+
+
 def link_all_debrid(addon):
     """Link AllDebrid separately from the private catalog requirements."""
+    addon_id = addon.getAddonInfo("id")
+    if not _wait_for_wizard_settings(addon_id):
+        return None
     try:
         account = alldebrid_login.sign_in(xbmcgui.DialogProgress())
     except alldebrid_login.AllDebridLoginError as error:
         raise ValueError(str(error)) from None
-    if account is None:
+    if account is None or not _wait_for_wizard_settings(addon_id):
         return None
 
-    fields = ("username", "key")
-    previous = {field: addon.getSetting("alldebrid_" + field) for field in fields}
+    addon = xbmcaddon.Addon(addon_id)
+    profile = Path(xbmcvfs.translatePath(addon.getAddonInfo("profile"))) / "settings.xml"
+    updates = {"alldebrid_" + field: account[field] for field in ("username", "key")}
+    previous = {setting: addon.getSetting(setting) for setting in updates}
     try:
-        for field in fields:
-            setting = "alldebrid_" + field
-            addon.setSetting(setting, account[field])
-            if addon.getSetting(setting) != account[field]:
+        for setting, value in updates.items():
+            addon.setSetting(setting, value)
+            if addon.getSetting(setting) != value:
                 raise ValueError("Kodi did not save the linked account.")
+        persisted = settings_at(profile)
+        if any(persisted.get(setting) != value for setting, value in updates.items()):
+            raise ValueError("Kodi did not save the linked account to the profile.")
     except (OSError, RuntimeError, ValueError):
-        for field, value in previous.items():
+        for setting, value in previous.items():
             try:
-                addon.setSetting("alldebrid_" + field, value)
+                addon.setSetting(setting, value)
             except (OSError, RuntimeError, ValueError):
                 pass
         raise ValueError("Kodi could not save the AllDebrid link. Try again.") from None
