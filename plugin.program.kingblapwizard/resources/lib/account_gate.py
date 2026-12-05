@@ -102,11 +102,21 @@ def settings_at(path):
     return {setting.get("id"): setting.text or "" for setting in settings.findall("setting")}
 
 
+def _giptv_credentials(settings):
+    credentials = {}
+    for field in MAGNOLIA_FIELDS:
+        value = settings.get(field, "").strip("\r\n")
+        if re.search(r"[\x00-\x1f\x7f-\x9f]", value):
+            raise ValueError(f"GIPTV {field.capitalize()} contains a control character. Re-enter it in Wizard Settings.")
+        credentials[field] = value
+    return credentials
+
+
 def _stored_accounts(addon, data_root):
-    giptv = {name: addon.getSetting("magnolia_" + name) for name in MAGNOLIA_FIELDS}
+    giptv = _giptv_credentials({name: addon.getSetting("magnolia_" + name) for name in MAGNOLIA_FIELDS})
     if not any(giptv.values()):
         values = settings_at(Path(data_root) / "plugin.video.giptv" / "settings.xml")
-        giptv = {name: values.get(name, "") for name in MAGNOLIA_FIELDS}
+        giptv = _giptv_credentials(values)
     key = addon.getSetting("alldebrid_key")
     username = addon.getSetting("alldebrid_username")
     if not key:
@@ -265,8 +275,8 @@ def authorize(addon, data_root, base, trusted_base, code):
     except AccessDenied as error:
         if error.reason != "giptv_server_rejected":
             raise
-        existing = settings_at(Path(data_root) / "plugin.video.giptv" / "settings.xml")
-        saved_server = giptv_login._provider_address(existing.get("server", "").strip())
+        existing = _giptv_credentials(settings_at(Path(data_root) / "plugin.video.giptv" / "settings.xml"))
+        saved_server = giptv_login._provider_address(existing["server"].strip())
         same_login = all(existing.get(field) == magnolia[field] for field in ("username", "password"))
         if not same_login or not saved_server or saved_server == magnolia["server"]:
             raise
