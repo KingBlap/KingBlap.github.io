@@ -2,6 +2,7 @@
 
 from contextlib import closing
 import json
+import re
 import shutil
 import sqlite3
 import time
@@ -23,6 +24,11 @@ PROFILE_FIELDS = (*MAGNOLIA_FIELDS, "epg_url")
 ACCOUNT_MANAGER = "script.module.acctmgr"
 COSMOS = "plugin.video.cosmos"
 GEARS = "plugin.video.gears"
+GEARS_SCRAPERS = "script.module.gearsscrapers"
+GEARS_SOURCES = (
+    "provider.external", "provider.folders", "provider.easynews", "provider.rd_cloud",
+    "provider.pm_cloud", "provider.oc_cloud", "provider.tb_cloud",
+)
 RESOLVEURL = "script.module.resolveurl"
 MANAGED_ALLDEBRID_ADDONS = {
     ACCOUNT_MANAGER: "Account Manager",
@@ -116,7 +122,7 @@ def _apply_magnolia(staged, active, magnolia, current_guide):
         (exports / "sync_state.json").unlink(missing_ok=True)
 
 
-def _apply_native_all_debrid(path, active, key, username, enabled):
+def _apply_native_all_debrid(path, active, key, username, enabled, gears):
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         if active.is_file():
@@ -126,43 +132,80 @@ def _apply_native_all_debrid(path, active, key, username, enabled):
     with closing(sqlite3.connect(path, timeout=10)) as connection:
         connection.execute("PRAGMA journal_mode=DELETE").fetchone()
         connection.execute("PRAGMA secure_delete=ON")
-        connection.execute(
-            "CREATE TABLE IF NOT EXISTS settings "
-            "(setting_id text not null unique, setting_type text, setting_default text, setting_value text)"
-        )
-        _write_native_all_debrid(connection, key, username, enabled)
+        _ensure_native_settings(connection)
+        _write_native_settings(connection, _native_all_debrid_settings(key, username, enabled, gears))
         connection.commit()
         connection.execute("VACUUM")
 
 
-def _native_all_debrid_settings(key, username, enabled):
-    return (
+def _ensure_native_settings(connection):
+    connection.execute(
+        "CREATE TABLE IF NOT EXISTS settings "
+        "(setting_id text not null unique, setting_type text, setting_default text, setting_value text)"
+    )
+
+
+def _native_all_debrid_settings(key, username, enabled, gears):
+    rows = [
         ("ad.token", "string", "empty_setting", key if enabled else "empty_setting"),
         ("ad.account_id", "string", "empty_setting", username if enabled else "empty_setting"),
         ("ad.enabled", "boolean", "false", "true" if enabled else "false"),
-    )
+    ]
+    if gears:
+        rows.append(("provider.ad_cloud", "boolean", "false", "true" if enabled else "false"))
+    return rows
 
 
-def _write_native_all_debrid(connection, key, username, enabled):
+def _gears_scraper_defaults(connection):
+    fields = ("external_scraper.module", "external_scraper.name", *GEARS_SOURCES)
+    placeholders = ", ".join("?" for _ in fields)
+    saved = dict(connection.execute(
+        f"SELECT setting_id, setting_value FROM settings WHERE setting_id IN ({placeholders})", fields
+    ))
+    if any(saved.get(field) not in (None, "", "empty_setting") for field in fields[:2]):
+        return []
+    if any(saved.get(field) == "true" for field in GEARS_SOURCES):
+        return []
+    try:
+        name = xbmcaddon.Addon(GEARS_SCRAPERS).getAddonInfo("name")
+    except RuntimeError:
+        return []
+    if not name:
+        return []
+    return [
+        ("external_scraper.module", "string", "empty_setting", GEARS_SCRAPERS),
+        ("external_scraper.name", "string", "empty_setting", name),
+        ("provider.external", "boolean", "false", "true"),
+    ]
+
+
+def _write_native_settings(connection, updates):
     connection.executemany(
         "INSERT INTO settings(setting_id, setting_type, setting_default, setting_value) VALUES (?, ?, ?, ?) "
         "ON CONFLICT(setting_id) DO UPDATE SET setting_value=excluded.setting_value",
-        _native_all_debrid_settings(key, username, enabled),
+        updates,
     )
 
 
-def _sync_live_native_all_debrid(addon, cache_prefix, key, username, enabled):
+def _sync_live_native_all_debrid(addon, cache_prefix, key, username, enabled, initialize):
     profile = Path(xbmcvfs.translatePath(addon.getAddonInfo("profile")))
     database = profile / "databases" / "settings.db"
     if not database.is_file():
-        return False
-    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=rw", uri=True, timeout=0.75)) as connection:
+        if not initialize:
+            return False
+        database.parent.mkdir(parents=True, exist_ok=True)
+    mode = "rwc" if initialize else "rw"
+    gears = cache_prefix == "gears"
+    updates = _native_all_debrid_settings(key, username, enabled, gears)
+    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=" + mode, uri=True, timeout=0.75)) as connection:
         with connection:
-            _write_native_all_debrid(connection, key, username, enabled)
-    # The add-ons read these native caches before consulting SQLite. Invalidate
-    # only the three changed fields after the database commit succeeds.
+            if initialize:
+                _ensure_native_settings(connection)
+            if gears and enabled:
+                updates.extend(_gears_scraper_defaults(connection))
+            _write_native_settings(connection, updates)
     window = xbmcgui.Window(10000)
-    for field, _, _, _ in _native_all_debrid_settings(key, username, enabled):
+    for field, _, _, _ in updates:
         window.clearProperty(f"{cache_prefix}.{field}")
     return True
 
@@ -209,49 +252,73 @@ def _gears_has_shared_account(addon):
     return True
 
 
-def sync_installed_all_debrid(account, disabled=frozenset()):
-    """Update only declared AllDebrid settings in supported installed add-ons."""
+def _declared_settings(path):
+    try:
+        settings = ElementTree.parse(path).getroot()
+    except ElementTree.ParseError:
+        # Kodi's settings parser tolerates bare ampersands in legacy metadata.
+        # Match that behavior here without rewriting the add-on's definition.
+        definition = path.read_text(encoding="utf-8-sig")
+        escaped = re.sub(
+            r"&(?!amp;|lt;|gt;|quot;|apos;|#[0-9]{1,5};|#x[0-9a-fA-F]{1,4};)",
+            "&amp;", definition,
+        )
+        if escaped == definition:
+            raise
+        settings = ElementTree.fromstring(escaped)
+    return {node.get("id") for node in settings.iter("setting")}
+
+
+def sync_installed_all_debrid(account, disabled=frozenset(), *, packaged=None):
+    """Update only declared AllDebrid settings and name any incomplete updates."""
     disabled = frozenset(disabled)
-    synced = deferred = 0
+    synced = 0
+    deferred = []
     for addon_id, values in _all_debrid_settings(account["key"], account["username"], disabled).items():
+        if packaged is not None and addon_id not in packaged:
+            continue
         try:
             addon = xbmcaddon.Addon(addon_id)
         except RuntimeError:
             continue
         try:
             root = Path(xbmcvfs.translatePath(addon.getAddonInfo("path")))
-            settings = ElementTree.parse(root / "resources" / "settings.xml")
-            declared = {node.get("id") for node in settings.iter("setting")}
+            declared = _declared_settings(root / "resources" / "settings.xml")
             updates = {key: value for key, value in values.items() if key in declared}
             if not updates:
-                deferred += 1
+                deferred.append(MANAGED_ALLDEBRID_ADDONS[addon_id])
                 continue
             for key, value in updates.items():
-                addon.setSetting(key, value)
+                if addon.getSetting(key) != value:
+                    addon.setSetting(key, value)
             if all(addon.getSetting(key) == value for key, value in updates.items()):
                 if addon_id == COSMOS and addon_id in disabled:
                     profile = Path(xbmcvfs.translatePath(addon.getAddonInfo("profile")))
                     (profile / "ad_token.json").unlink(missing_ok=True)
                 synced += 1
             else:
-                deferred += 1
+                deferred.append(MANAGED_ALLDEBRID_ADDONS[addon_id])
         except (OSError, RuntimeError, ValueError, ElementTree.ParseError):
-            deferred += 1
+            deferred.append(MANAGED_ALLDEBRID_ADDONS[addon_id])
     for addon_id, cache_prefix in NATIVE_DEBRID_ADDONS.items():
+        if packaged is not None and addon_id not in packaged:
+            continue
         try:
             addon = xbmcaddon.Addon(addon_id)
         except RuntimeError:
             continue
         try:
             enabled = addon_id not in disabled
-            applied = _sync_live_native_all_debrid(addon, cache_prefix, account["key"], account["username"], enabled)
+            applied = _sync_live_native_all_debrid(
+                addon, cache_prefix, account["key"], account["username"], enabled, initialize=packaged is not None,
+            )
             if applied and (enabled or addon_id != GEARS or not _gears_has_shared_account(addon)):
                 synced += 1
             else:
-                deferred += 1
+                deferred.append(MANAGED_ALLDEBRID_ADDONS[addon_id])
         except (OSError, RuntimeError, ValueError, sqlite3.Error):
-            deferred += 1
-    return synced, deferred
+            deferred.append(MANAGED_ALLDEBRID_ADDONS[addon_id])
+    return synced, tuple(deferred)
 
 
 def apply(staged_userdata, data_root, profile_addons, alldebrid, magnolia, current_guide, disabled=frozenset()):
@@ -265,7 +332,9 @@ def apply(staged_userdata, data_root, profile_addons, alldebrid, magnolia, curre
     for addon_id in NATIVE_DEBRID_ADDONS:
         if addon_id in profile_addons:
             relative = Path(addon_id) / "databases" / "settings.db"
-            _apply_native_all_debrid(target / relative, local / relative, key, username, addon_id not in disabled)
+            _apply_native_all_debrid(
+                target / relative, local / relative, key, username, addon_id not in disabled, gears=addon_id == GEARS,
+            )
     if COSMOS in profile_addons:
         path = target / COSMOS / "ad_token.json"
         if COSMOS in disabled:

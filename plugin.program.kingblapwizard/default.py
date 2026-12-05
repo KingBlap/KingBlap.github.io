@@ -22,7 +22,7 @@ import xbmcgui
 import xbmcplugin
 import xbmcvfs
 
-from resources.lib import account_gate, account_profiles
+from resources.lib import account_gate, account_profiles, resolveurl_compat
 
 
 ADDON = xbmcaddon.Addon()
@@ -1978,6 +1978,68 @@ def _can_keep_private_iptv(addon_root, data_root, giptv_version):
     return False
 
 
+def _repair_all_debrid_playback(addon_paths):
+    repaired = False
+    deferred = []
+    for addon_id, path in addon_paths.items():
+        try:
+            status = resolveurl_compat.patch_addon(path)
+        except (OSError, RuntimeError, SyntaxError, ValueError):
+            status = "unsupported"
+        if status == "patched":
+            repaired = True
+        elif status != "already-supported":
+            deferred.append(account_profiles.MANAGED_ALLDEBRID_ADDONS[addon_id])
+    return repaired, tuple(deferred)
+
+
+def _finish_private_playback(packages, profile_mode, accounts, data_root):
+    alldebrid, giptv = accounts
+    _, deferred = account_profiles.sync_installed_all_debrid(
+        alldebrid, disabled=_disabled_all_debrid(), packaged=packages,
+    )
+    if profile_mode == PROFILE_DATA_MODE or GIPTV_ADDON_ID not in packages:
+        return deferred, None
+
+    # Settings-only builds omit the provider and PVR profiles. Keep any
+    # existing profile and use the packaged GIPTV action to build its guide.
+    guide = os.path.join(data_root, GIPTV_ADDON_ID, "iptv_simple")
+    playlist = os.path.join(guide, "playlist.m3u8")
+    epg = os.path.join(guide, "epg.xml")
+
+    def guide_ready():
+        return (
+            os.path.isfile(playlist)
+            and _current_guide_matches_playlist(playlist, epg)
+            and _get_addon_enabled(PVR_ADDON_ID) is True
+        )
+
+    try:
+        tv = xbmcaddon.Addon(GIPTV_ADDON_ID)
+        same_login = account_profiles.same_tv_login(data_root, giptv)
+        if same_login and (tv.getSetting("iptv_simple.enabled") == "false" or guide_ready()):
+            return deferred, None
+
+        values = {**giptv, "iptv_simple.enabled": "true"}
+        for field, value in values.items():
+            if tv.getSetting(field) != value:
+                tv.setSetting(field, value)
+        saved = account_gate.settings_at(os.path.join(data_root, GIPTV_ADDON_ID, "settings.xml"))
+        if any(saved.get(field) != value for field, value in giptv.items()):
+            return deferred, "Kodi did not save the GIPTV sign-in."
+    except (OSError, RuntimeError, ValueError):
+        return deferred, "Kodi could not finish saving the GIPTV sign-in."
+
+    try:
+        previous_playlist_time = os.stat(playlist).st_mtime_ns if os.path.isfile(playlist) else None
+        xbmc.executebuiltin("RunPlugin(plugin://plugin.video.giptv/?action=sync_iptv_simple)", True)
+        if guide_ready() and (same_login or os.stat(playlist).st_mtime_ns != previous_playlist_time):
+            return deferred, None
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return deferred, "GIPTV is signed in. IPTV Simple or the TV guide is still being set up."
+
+
 def _install(name, build_id, ticket, public_build=False, local_archive=None, accounts=None):
     target_kodi_major = _private_build_kodi_major(build_id) if not public_build else None
     if target_kodi_major is not None and target_kodi_major != KODI_MAJOR:
@@ -2226,6 +2288,14 @@ def _install(name, build_id, ticket, public_build=False, local_archive=None, acc
                 if count % 50 == 0:
                     xbmc.sleep(1)
 
+        playback_deferred = ()
+        if accounts and not public_build:
+            disabled = _disabled_all_debrid()
+            _, playback_deferred = _repair_all_debrid_playback({
+                addon_id: os.path.join(staged_addons, addon_id)
+                for addon_id in resolveurl_compat.PLAYBACK_ADDON_IDS
+                if addon_id in packages and addon_id not in disabled
+            })
         if accounts and not public_build and profile_mode == PROFILE_DATA_MODE:
             account_profiles.apply(
                 staged_userdata, data_root, profile_addon_data_ids, *accounts,
@@ -2605,6 +2675,13 @@ def _install(name, build_id, ticket, public_build=False, local_archive=None, acc
                     _enable_addon("plugin.video.giptv")
             except Exception as giptv_exc:
                 post_commit_failures.append("GIPTV: {}".format(giptv_exc))
+        if accounts and not public_build:
+            all_debrid_deferred, settings_only_tv_warning = _finish_private_playback(
+                packages, profile_mode, accounts, data_root,
+            )
+            giptv_bootstrap_warning = giptv_bootstrap_warning or settings_only_tv_warning
+        else:
+            all_debrid_deferred = ()
         if post_commit_failures:
             optiklean_enable_warning = "; ".join(post_commit_failures[:4])
             _log(
@@ -2679,6 +2756,14 @@ def _install(name, build_id, ticket, public_build=False, local_archive=None, acc
         if guide_ready_at_install is False:
             success_message += (
                 "\nThe TV guide will load after GIPTV finishes its first guide sync."
+            )
+        if all_debrid_deferred:
+            success_message += "\nAllDebrid could not update {}. You can retry in Wizard Settings under AllDebrid.".format(
+                ", ".join(all_debrid_deferred)
+            )
+        if playback_deferred:
+            success_message += "\nThe AllDebrid playback correction could not be applied to {}.".format(
+                ", ".join(playback_deferred)
             )
         if giptv_bootstrap_warning:
             success_message += "\n{}".format(giptv_bootstrap_warning)
@@ -2932,20 +3017,42 @@ def _link_all_debrid():
         return
     dialog = xbmcgui.Dialog()
     saved = account_gate.saved_all_debrid(ADDON)
-    if saved and not dialog.yesno(
-        "AllDebrid", "Linked as {}. Link a different account?".format(saved["username"]),
-        yeslabel="Link different account", nolabel="Keep account",
-    ):
+    choice = 1
+    if saved:
+        choice = dialog.yesnocustom(
+            "AllDebrid", "Linked as {}. Sync this account or link a different one.".format(saved["username"]),
+            customlabel="Sync add-ons", yeslabel="Link different account", nolabel="Keep account",
+        )
+    if choice == 2:
+        account = saved
+        message = "AllDebrid is linked to KingBlap Wizard."
+    elif choice == 1:
+        account = account_gate.link_all_debrid(ADDON)
+        if not account:
+            return
+        message = "AllDebrid linked to KingBlap Wizard."
+    else:
         return
-    account = account_gate.link_all_debrid(ADDON)
-    if not account:
-        return
-    synced, deferred = account_profiles.sync_installed_all_debrid(account, disabled=_disabled_all_debrid())
-    message = "AllDebrid linked to KingBlap Wizard."
+    disabled = _disabled_all_debrid()
+    synced, deferred = account_profiles.sync_installed_all_debrid(account, disabled=disabled)
+    paths = {}
+    for addon_id in resolveurl_compat.PLAYBACK_ADDON_IDS:
+        if addon_id in disabled:
+            continue
+        try:
+            installed = xbmcaddon.Addon(addon_id)
+        except RuntimeError:
+            continue
+        paths[addon_id] = _path(installed.getAddonInfo("path"))
+    repaired, playback_deferred = _repair_all_debrid_playback(paths)
     if synced:
         message += " Updated compatible installed add-ons."
     if deferred:
-        message += " Some installed add-ons could not be fully updated. Your choices are saved."
+        message += " Could not update {}. Your choices are saved.".format(", ".join(deferred))
+    if playback_deferred:
+        message += " The AllDebrid playback correction could not be applied to {}.".format(", ".join(playback_deferred))
+    if repaired:
+        message += " Restart Kodi to load the playback correction."
     dialog.ok("AllDebrid", message)
 
 
@@ -2969,8 +3076,8 @@ def _configure_all_debrid_addons():
         _, deferred = account_profiles.sync_installed_all_debrid(account, disabled=disabled)
         message = "AllDebrid add-on choices saved."
         if deferred:
-            message += " Some installed add-ons could not be fully updated."
-            if "plugin.video.gears" in disabled and "script.module.resolveurl" not in disabled:
+            message += " Could not update {}.".format(", ".join(deferred))
+            if account_profiles.MANAGED_ALLDEBRID_ADDONS["plugin.video.gears"] in deferred and "plugin.video.gears" in disabled and "script.module.resolveurl" not in disabled:
                 message += " Gears can still use AllDebrid through the shared ResolveURL module."
     else:
         message = "AllDebrid add-on choices saved. Link AllDebrid to use them."
