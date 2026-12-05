@@ -78,3 +78,7 @@ msgstr "GIPTV"
 msgctxt "#30017"
 msgid "Name"
 msgstr "Name"
+
+msgctxt "#30018"
+msgid "Repair Live TV"
+msgstr ""

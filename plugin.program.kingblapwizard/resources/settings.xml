@@ -74,6 +74,13 @@
             <heading>30012</heading>
           </control>
         </setting>
+        <setting id="repair_live_tv" type="action" label="30018">
+          <level>0</level>
+          <data>RunPlugin(plugin://plugin.program.kingblapwizard/?action=repair-live-tv)</data>
+          <control type="button" format="action">
+            <close>true</close>
+          </control>
+        </setting>
         <setting id="verify_private_accounts" type="action" label="30011">
           <level>0</level>
           <data>RunPlugin(plugin://plugin.program.kingblapwizard/?action=sign-in)</data>

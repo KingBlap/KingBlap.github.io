@@ -4,6 +4,7 @@ import hashlib
 import html
 from datetime import datetime, timedelta, timezone
 import os
+from pathlib import Path
 import re
 import shutil
 import sys
@@ -1998,51 +1999,171 @@ def _repair_all_debrid_playback(addon_paths):
     return repaired, tuple(deferred)
 
 
-def _finish_private_playback(packages, profile_mode, accounts, data_root):
+def _saved_giptv_integration_paused(data_root):
+    saved = account_gate.settings_at(os.path.join(data_root, GIPTV_ADDON_ID, "settings.xml"))
+    return saved.get("iptv_simple.enabled", "").strip().lower() == "false"
+
+
+def _managed_giptv_instance(data_root, playlist, epg):
+    directory = os.path.join(data_root, PVR_ADDON_ID)
+    try:
+        filenames = os.listdir(directory)
+    except OSError:
+        return None
+    expected = tuple(os.path.normcase(os.path.realpath(path)) for path in (playlist, epg))
+    for filename in filenames:
+        match = re.fullmatch(r"instance-settings-(\d+)\.xml", filename)
+        if not match:
+            continue
+        config = account_gate.settings_at(os.path.join(directory, filename))
+        if (
+            config.get("kodi_addon_instance_name") != "GIPTV"
+            or config.get("kodi_addon_instance_enabled", "").strip().lower() != "true"
+            or config.get("m3uPathType") != "0"
+            or config.get("epgPathType") != "0"
+        ):
+            continue
+        sources = tuple(config.get(field, "").strip() for field in ("m3uPath", "epgPath"))
+        if all(sources) and tuple(os.path.normcase(os.path.realpath(_path(path))) for path in sources) == expected:
+            return int(match.group(1))
+    return None
+
+
+def _complete_private_live_tv(giptv, data_root, progress=None, paused=None, pvr_error=None, force=False):
+    progress = progress if progress is not None else _ClosedProgressDialog()
+    if paused is None:
+        paused = _saved_giptv_integration_paused(data_root)
+    guide = os.path.join(data_root, GIPTV_ADDON_ID, "iptv_simple")
+    playlist, epg = (os.path.join(guide, filename) for filename in ("playlist.m3u8", "epg.xml"))
+    settings_path = os.path.join(data_root, GIPTV_ADDON_ID, "settings.xml")
+    try:
+        same_login = account_profiles.same_tv_login(data_root, giptv)
+        if (
+            not paused and not force and same_login and not pvr_error
+            and _get_addon_enabled(GIPTV_ADDON_ID) is True
+            and _get_addon_enabled(PVR_ADDON_ID) is True
+            and _managed_giptv_instance(data_root, playlist, epg) is not None
+            and _current_guide_matches_playlist(playlist, epg)
+        ):
+            return None
+    except (OSError, RuntimeError, ValueError):
+        same_login = False
+
+    # Ensure the repository has actually registered the platform-native
+    # binary before starting GIPTV's own synchronous configure shortcut.
+    if not paused and not pvr_error:
+        try:
+            if _get_addon_enabled(PVR_ADDON_ID) is None:
+                progress.close()
+                progress = _ClosedProgressDialog()
+                # Kodi can enable a fresh binary as part of installation.
+                # Let GIPTV write its profile before the client starts.
+                _ensure_kodi_managed_addon(PVR_ADDON_ID, progress, enable=False)
+            if _get_addon_enabled(PVR_ADDON_ID) is None:
+                pvr_error = True
+        except (OSError, RuntimeError, ValueError):
+            pvr_error = True
+
+    # Sign in even when the native dependency could not be installed.
+    try:
+        if _get_addon_enabled(GIPTV_ADDON_ID) is not True:
+            _enable_addon(GIPTV_ADDON_ID)
+        tv = xbmcaddon.Addon(GIPTV_ADDON_ID)
+        values = {**giptv, "iptv_simple.enabled": "false" if paused else "true"}
+        for field, value in values.items():
+            if tv.getSetting(field) != value:
+                tv.setSetting(field, value)
+        saved = account_gate.settings_at(settings_path)
+        if any(saved.get(field) != value for field, value in giptv.items()) or (
+            tv.getSetting("iptv_simple.enabled") != values["iptv_simple.enabled"]
+        ):
+            return "Kodi did not save the GIPTV sign-in. Try Repair Live TV in Wizard Settings."
+    except (OSError, RuntimeError, ValueError):
+        return "Kodi could not finish saving the GIPTV sign-in. Try Repair Live TV in Wizard Settings."
+
+    if paused:
+        return None
+    if pvr_error:
+        return (
+            "GIPTV is signed in. Kodi could not install or enable IPTV Simple Client from the Kodi "
+            "Add-on repository for this device. Check that the Kodi Add-on repository is available, "
+            "then run Repair Live TV in Wizard Settings."
+        )
+
+    try:
+        previous_time = os.stat(playlist).st_mtime_ns if os.path.isfile(playlist) else None
+        progress.update(99, "KingBlap Wizard", "Refreshing GIPTV channels and the TV guide…")
+        xbmc.executebuiltin("RunPlugin(plugin://plugin.video.giptv/?action=sync_iptv_simple)", True)
+        monitor = xbmc.Monitor()
+        for attempt in range(10):
+            instance = _managed_giptv_instance(data_root, playlist, epg)
+            playlist_ready = os.path.isfile(playlist) and (
+                same_login or os.stat(playlist).st_mtime_ns != previous_time
+            )
+            guide_ready = playlist_ready and _current_guide_matches_playlist(playlist, epg)
+            if instance is not None and guide_ready:
+                if _get_addon_enabled(PVR_ADDON_ID) is False:
+                    _enable_addon(PVR_ADDON_ID)
+                if _get_addon_enabled(PVR_ADDON_ID) is True:
+                    return None
+            if attempt == 9 or monitor.waitForAbort(1):
+                break
+        if not guide_ready:
+            return (
+                "GIPTV is signed in. No current TV guide for the exported channels was confirmed. "
+                "Try Repair Live TV in Wizard Settings after the provider's guide is available."
+            )
+        return (
+            "GIPTV lists channels and guide entries, but Kodi has not enabled the managed IPTV Simple instance. "
+            "Try Repair Live TV in Wizard Settings."
+        )
+    except (OSError, RuntimeError, ValueError):
+        return "Kodi could not finish refreshing GIPTV channels and the guide. Try Repair Live TV in Wizard Settings."
+
+
+def _finish_private_playback(packages, profile_mode, accounts, data_root, progress=None, giptv_paused=None, pvr_error=None):
     alldebrid, giptv = accounts
     _, deferred = account_profiles.sync_installed_all_debrid(
         alldebrid, disabled=_disabled_all_debrid(), packaged=packages,
     )
-    if profile_mode == PROFILE_DATA_MODE or GIPTV_ADDON_ID not in packages:
+    if GIPTV_ADDON_ID not in packages:
         return deferred, None
+    return deferred, _complete_private_live_tv(
+        giptv, data_root, progress, paused=giptv_paused, pvr_error=pvr_error,
+    )
 
-    # Settings-only builds omit the provider and PVR profiles. Keep any
-    # existing profile and use the packaged GIPTV action to build its guide.
-    guide = os.path.join(data_root, GIPTV_ADDON_ID, "iptv_simple")
-    playlist = os.path.join(guide, "playlist.m3u8")
-    epg = os.path.join(guide, "epg.xml")
 
-    def guide_ready():
-        return (
-            os.path.isfile(playlist)
-            and _current_guide_matches_playlist(playlist, epg)
-            and _get_addon_enabled(PVR_ADDON_ID) is True
-        )
-
+def _repair_private_live_tv():
+    dialog = xbmcgui.Dialog()
+    data_root = _path("special://profile/addon_data")
+    if _get_addon_enabled(GIPTV_ADDON_ID) is None:
+        dialog.ok("Repair Live TV", "Install the private build with GIPTV before repairing Live TV.")
+        return
+    if _saved_giptv_integration_paused(data_root) and not dialog.yesno(
+        "Repair Live TV", "Automatic IPTV Simple management is disabled in GIPTV. Enable it and repair Live TV?"
+    ):
+        return
     try:
-        tv = xbmcaddon.Addon(GIPTV_ADDON_ID)
-        same_login = account_profiles.same_tv_login(data_root, giptv)
-        if same_login and (tv.getSetting("iptv_simple.enabled") == "false" or guide_ready()):
-            return deferred, None
-
-        values = {**giptv, "iptv_simple.enabled": "true"}
-        for field, value in values.items():
-            if tv.getSetting(field) != value:
-                tv.setSetting(field, value)
-        saved = account_gate.settings_at(os.path.join(data_root, GIPTV_ADDON_ID, "settings.xml"))
-        if any(saved.get(field) != value for field, value in giptv.items()):
-            return deferred, "Kodi did not save the GIPTV sign-in."
-    except (OSError, RuntimeError, ValueError):
-        return deferred, "Kodi could not finish saving the GIPTV sign-in."
-
-    try:
-        previous_playlist_time = os.stat(playlist).st_mtime_ns if os.path.isfile(playlist) else None
-        xbmc.executebuiltin("RunPlugin(plugin://plugin.video.giptv/?action=sync_iptv_simple)", True)
-        if guide_ready() and (same_login or os.stat(playlist).st_mtime_ns != previous_playlist_time):
-            return deferred, None
-    except (OSError, RuntimeError, ValueError):
-        pass
-    return deferred, "GIPTV is signed in. IPTV Simple or the TV guide is still being set up."
+        giptv = account_gate._giptv_credentials({
+            field: ADDON.getSetting("magnolia_" + field) for field in account_gate.MAGNOLIA_FIELDS
+        })
+        if not any(giptv.values()):
+            giptv = account_gate._giptv_credentials(account_gate.settings_at(
+                os.path.join(data_root, GIPTV_ADDON_ID, "settings.xml")
+            ))
+        server = account_gate.giptv_login._provider_address(giptv["server"].strip())
+        if not all(giptv.values()) or not server:
+            dialog.ok("Repair Live TV", "Enter your GIPTV server, username, and password in Wizard Settings.")
+            return
+        giptv["server"] = server
+    except (TypeError, ValueError):
+        dialog.ok("Repair Live TV", "Check your saved GIPTV settings before trying again.")
+        return
+    result = _complete_private_live_tv(giptv, data_root, paused=False, force=True)
+    dialog.ok("Repair Live TV", result or (
+        "GIPTV and IPTV Simple are configured. If channels and guide listings do not appear, "
+        "reopen Kodi to load the GIPTV instance."
+    ))
 
 
 def _install(name, build_id, ticket, public_build=False, local_archive=None, accounts=None):
@@ -2109,6 +2230,7 @@ def _install(name, build_id, ticket, public_build=False, local_archive=None, acc
     changes = []
     original_skin = None
     original_pvr_enabled = None
+    private_giptv_paused = False
     original_weather_settings = None
     original_weather_addon_settings = None
     original_skin_appearance = None
@@ -2206,6 +2328,13 @@ def _install(name, build_id, ticket, public_build=False, local_archive=None, acc
             )
             if preserve_private_iptv and accounts:
                 preserve_private_iptv = account_profiles.same_tv_login(data_root, accounts[1])
+            if accounts and not public_build and GIPTV_ADDON_ID in packages:
+                private_giptv_paused = _saved_giptv_integration_paused(data_root)
+                if private_giptv_paused:
+                    profile_addon_data_ids = [
+                        addon_id for addon_id in profile_addon_data_ids
+                        if addon_id != PVR_ADDON_ID
+                    ]
             if preserve_private_iptv:
                 profile_addon_data_ids = [
                     addon_id for addon_id in profile_addon_data_ids
@@ -2307,6 +2436,11 @@ def _install(name, build_id, ticket, public_build=False, local_archive=None, acc
                 staged_userdata, data_root, profile_addon_data_ids, *accounts,
                 _current_guide_matches_playlist, disabled=_disabled_all_debrid(),
             )
+            if private_giptv_paused and GIPTV_ADDON_ID in profile_addon_data_ids:
+                account_profiles._apply_settings(
+                    Path(staged_userdata) / "addon_data" / GIPTV_ADDON_ID / "settings.xml",
+                    {"iptv_simple.enabled": "false"},
+                )
         staged_skin_settings = os.path.join(
             staged_userdata,
             "addon_data",
@@ -2349,7 +2483,7 @@ def _install(name, build_id, ticket, public_build=False, local_archive=None, acc
                 if _pvr_profile_sources(pvr_profile_data) is None:
                     raise ValueError("The public build's IPTV Simple playlist or guide source is empty.")
                 _log("Prepared the public IPTV Simple playlist and guide settings for restoration.")
-            if not preserve_private_iptv and GIPTV_ADDON_ID in packages:
+            if not preserve_private_iptv and not private_giptv_paused and GIPTV_ADDON_ID in packages:
                 if public_build:
                     _prime_giptv_startup_state(staged_userdata)
                 else:
@@ -2515,7 +2649,8 @@ def _install(name, build_id, ticket, public_build=False, local_archive=None, acc
         # devices; normal Kodi auto-updates run after this transaction.
         xbmc.executebuiltin("UpdateLocalAddons", True)
         kodi_managed_addons = set(required_dependencies) | set(platform_addons)
-        if preserve_private_iptv or PVR_ADDON_ID in profile_addon_data_ids:
+        if (preserve_private_iptv or PVR_ADDON_ID in profile_addon_data_ids
+                or (accounts and not public_build and GIPTV_ADDON_ID in packages)):
             # Do not start importing thousands of IPTV channels while Kodi is
             # still registering and enabling the rest of the build.
             kodi_managed_addons.discard(PVR_ADDON_ID)
@@ -2667,14 +2802,19 @@ def _install(name, build_id, ticket, public_build=False, local_archive=None, acc
                     raise RuntimeError("Kodi did not confirm IPTV Simple is enabled after profile restoration.")
                 _log("Verified IPTV Simple is enabled after restoring its playlist and guide settings.")
             except Exception as pvr_exc:
-                pvr_enable_error = str(pvr_exc)
-                post_commit_failures.append("IPTV Simple: {}".format(pvr_exc))
+                if accounts and not public_build and GIPTV_ADDON_ID in packages:
+                    # The ZIP has already committed. Do not report the registration
+                    # helper's pre-commit rollback text as a private TV status.
+                    pvr_enable_error = "IPTV Simple Client failed to register or enable."
+                else:
+                    pvr_enable_error = str(pvr_exc)
+                    post_commit_failures.append("IPTV Simple: {}".format(pvr_exc))
         for service_addon_id in sorted(service_addon_ids - {"plugin.video.giptv"}):
             try:
                 _enable_addon(service_addon_id)
             except Exception as service_exc:
                 post_commit_failures.append("{}: {}".format(service_addon_id, service_exc))
-        if "plugin.video.giptv" in service_addon_ids:
+        if GIPTV_ADDON_ID in service_addon_ids and not (accounts and not public_build):
             progress.update(99, "KingBlap Wizard", "Starting GIPTV after setup…")
             try:
                 if _get_addon_enabled("plugin.video.giptv") is not True:
@@ -2682,10 +2822,16 @@ def _install(name, build_id, ticket, public_build=False, local_archive=None, acc
             except Exception as giptv_exc:
                 post_commit_failures.append("GIPTV: {}".format(giptv_exc))
         if accounts and not public_build:
-            all_debrid_deferred, settings_only_tv_warning = _finish_private_playback(
-                packages, profile_mode, accounts, data_root,
+            if (GIPTV_ADDON_ID in packages and not private_giptv_paused and not pvr_enable_error
+                    and _get_addon_enabled(PVR_ADDON_ID) is not True):
+                progress.update(98, "KingBlap Wizard", "Preparing Kodi's IPTV Simple Client…")
+                progress.close()
+                progress = _ClosedProgressDialog()
+            all_debrid_deferred, live_tv_warning = _finish_private_playback(
+                packages, profile_mode, accounts, data_root, progress,
+                giptv_paused=private_giptv_paused, pvr_error=pvr_enable_error,
             )
-            giptv_bootstrap_warning = giptv_bootstrap_warning or settings_only_tv_warning
+            giptv_bootstrap_warning = live_tv_warning
         else:
             all_debrid_deferred = ()
         if post_commit_failures:
@@ -2759,10 +2905,15 @@ def _install(name, build_id, ticket, public_build=False, local_archive=None, acc
             success_message += "\nAutomatic add-on updates are enabled for compatible add-ons from enabled repositories."
         if restart_after_pvr and not pvr_enable_error:
             success_message += "\nKodi must restart so IPTV Simple can load the saved playlist and guide settings."
-        if guide_ready_at_install is False:
+        if guide_ready_at_install is False and not (accounts and not public_build):
             success_message += (
                 "\nThe TV guide will load after GIPTV finishes its first guide sync."
             )
+        if accounts and not public_build and GIPTV_ADDON_ID in packages and not giptv_bootstrap_warning:
+            if private_giptv_paused:
+                success_message += "\nGIPTV is signed in. Automatic IPTV Simple management remains disabled in GIPTV."
+            else:
+                success_message += "\nGIPTV is signed in. IPTV Simple is configured to import the channels and TV guide."
         if all_debrid_deferred:
             success_message += "\nAllDebrid could not update {}. You can retry in Wizard Settings under AllDebrid.".format(
                 ", ".join(all_debrid_deferred)
@@ -2773,7 +2924,7 @@ def _install(name, build_id, ticket, public_build=False, local_archive=None, acc
             )
         if giptv_bootstrap_warning:
             success_message += "\n{}".format(giptv_bootstrap_warning)
-        if pvr_enable_error:
+        if pvr_enable_error and not (accounts and not public_build and GIPTV_ADDON_ID in packages):
             success_message += (
                 "\nIPTV Simple was not enabled: {}. Check Add-ons > My add-ons > PVR clients "
                 "and Kodi's official add-on repository, then retry the build."
@@ -3103,6 +3254,10 @@ def main():
                 _configure_all_debrid_addons()
         except ValueError as error:
             xbmcgui.Dialog().ok("AllDebrid", str(error))
+        xbmcplugin.endOfDirectory(handle, succeeded=True, cacheToDisc=False)
+        return
+    if action == "repair-live-tv":
+        _repair_private_live_tv()
         xbmcplugin.endOfDirectory(handle, succeeded=True, cacheToDisc=False)
         return
     if action == "install":
