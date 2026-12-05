@@ -52,8 +52,8 @@ msgid "Enter the Magnolia address provided for your GIPTV account."
 msgstr "Enter the Magnolia address provided for your GIPTV account."
 
 msgctxt "#30011"
-msgid "Verify private build sign-in"
-msgstr "Verify private build sign-in"
+msgid "AllDebrid"
+msgstr "AllDebrid"
 
 msgctxt "#30012"
 msgid "AllDebrid account"

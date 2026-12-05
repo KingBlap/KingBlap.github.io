@@ -2930,10 +2930,17 @@ def main():
     action = query.get("action", [""])[0]
     if action == "sign-in":
         try:
-            if _private_authorization():
-                xbmcgui.Dialog().ok("KingBlap Wizard", "Private sign-in verified. Open Private Builds to choose your build.")
-        except (OSError, ValueError, urllib.error.URLError) as error:
-            _report_private_failure(error)
+            account = account_gate.link_all_debrid(ADDON)
+            if account:
+                synced, deferred = account_profiles.sync_installed_all_debrid(account)
+                message = "AllDebrid linked to KingBlap Wizard."
+                if synced:
+                    message += " Updated compatible installed add-ons."
+                if deferred:
+                    message += " The Wizard can apply this link to other supported add-ons during a private build install."
+                xbmcgui.Dialog().ok("AllDebrid", message)
+        except ValueError as error:
+            xbmcgui.Dialog().ok("AllDebrid", str(error))
         xbmcplugin.endOfDirectory(handle, succeeded=True, cacheToDisc=False)
         return
     if action == "install":

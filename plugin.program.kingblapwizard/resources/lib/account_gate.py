@@ -97,6 +97,34 @@ def clear():
     xbmcgui.Window(10000).clearProperty(SESSION_PROPERTY)
 
 
+def link_all_debrid(addon):
+    """Link AllDebrid separately from the private catalog requirements."""
+    try:
+        account = alldebrid_login.sign_in(xbmcgui.DialogProgress())
+    except alldebrid_login.AllDebridLoginError as error:
+        raise ValueError(str(error)) from None
+    if account is None:
+        return None
+
+    fields = ("username", "key")
+    previous = {field: addon.getSetting("alldebrid_" + field) for field in fields}
+    try:
+        for field in fields:
+            setting = "alldebrid_" + field
+            addon.setSetting(setting, account[field])
+            if addon.getSetting(setting) != account[field]:
+                raise ValueError("Kodi did not save the linked account.")
+    except (OSError, RuntimeError, ValueError):
+        for field, value in previous.items():
+            try:
+                addon.setSetting("alldebrid_" + field, value)
+            except (OSError, RuntimeError, ValueError):
+                pass
+        raise ValueError("Kodi could not save the AllDebrid link. Try again.") from None
+    clear()
+    return account
+
+
 def _cached(window, fingerprint):
     try:
         session = json.loads(window.getProperty(SESSION_PROPERTY))

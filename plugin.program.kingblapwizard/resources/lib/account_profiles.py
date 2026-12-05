@@ -8,12 +8,17 @@ import time
 from pathlib import Path
 from xml.etree import ElementTree
 
+import xbmcaddon
+import xbmcgui
+import xbmcvfs
+
 from .account_gate import MAGNOLIA_FIELDS, settings_at
 from .giptv_login import _provider_address
 
 
 GIPTV = "plugin.video.giptv"
 PVR_EXPORT_FILES = ("playlist.m3u8", "epg.xml", "sync_state.json")
+NATIVE_DEBRID_ADDONS = {"plugin.video.forge": "forge", "plugin.video.gears": "gears"}
 PROFILE_FIELDS = (*MAGNOLIA_FIELDS, "epg_url")
 
 
@@ -100,26 +105,47 @@ def _apply_native_all_debrid(path, active, key, username):
             "CREATE TABLE IF NOT EXISTS settings "
             "(setting_id text not null unique, setting_type text, setting_default text, setting_value text)"
         )
-        connection.executemany(
-            "INSERT INTO settings(setting_id, setting_type, setting_default, setting_value) VALUES (?, ?, ?, ?) "
-            "ON CONFLICT(setting_id) DO UPDATE SET setting_value=excluded.setting_value",
-            (
-                ("ad.token", "string", "empty_setting", key),
-                ("ad.account_id", "string", "empty_setting", username),
-                ("ad.enabled", "boolean", "false", "true"),
-            ),
-        )
+        _write_native_all_debrid(connection, key, username)
         connection.commit()
         connection.execute("VACUUM")
 
 
-def apply(staged_userdata, data_root, profile_addons, alldebrid, magnolia, current_guide):
-    target = Path(staged_userdata) / "addon_data"
-    local = Path(data_root)
-    key, username = alldebrid["key"], alldebrid["username"]
+def _native_all_debrid_settings(key, username):
+    return (
+        ("ad.token", "string", "empty_setting", key),
+        ("ad.account_id", "string", "empty_setting", username),
+        ("ad.enabled", "boolean", "false", "true"),
+    )
+
+
+def _write_native_all_debrid(connection, key, username):
+    connection.executemany(
+        "INSERT INTO settings(setting_id, setting_type, setting_default, setting_value) VALUES (?, ?, ?, ?) "
+        "ON CONFLICT(setting_id) DO UPDATE SET setting_value=excluded.setting_value",
+        _native_all_debrid_settings(key, username),
+    )
+
+
+def _sync_live_native_all_debrid(addon, cache_prefix, key, username):
+    profile = Path(xbmcvfs.translatePath(addon.getAddonInfo("profile")))
+    database = profile / "databases" / "settings.db"
+    if not database.is_file():
+        return False
+    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=rw", uri=True, timeout=0.75)) as connection:
+        with connection:
+            _write_native_all_debrid(connection, key, username)
+    # The add-ons read these native caches before consulting SQLite. Invalidate
+    # only the three changed fields after the database commit succeeds.
+    window = xbmcgui.Window(10000)
+    for field, _, _, _ in _native_all_debrid_settings(key, username):
+        window.clearProperty(f"{cache_prefix}.{field}")
+    return True
+
+
+def _all_debrid_settings(key, username):
     standard = {"alldebrid.token": key, "alldebrid.username": username}
     alternate = {**standard, "alldebridtoken": key, "alldebridusername": username, "alldebrid.enable": "true"}
-    settings_by_addon = {
+    return {
         "script.module.acctmgr": {**standard, "alldebrid.apikey": key},
         "script.module.myaccounts": standard,
         "plugin.video.cosmos": {"ad_api_key": key, "ad_auth_done": "true", "ad_enabled": "true"},
@@ -130,10 +156,56 @@ def apply(staged_userdata, data_root, profile_addons, alldebrid, magnolia, curre
         "plugin.video.zoro": alternate,
         "script.module.resolveurl": {"AllDebridResolver_token": key, "AllDebridResolver_enabled": "true"},
     }
-    for addon_id, values in settings_by_addon.items():
+
+
+def sync_installed_all_debrid(account):
+    """Update only declared AllDebrid settings in supported installed add-ons."""
+    synced = deferred = 0
+    for addon_id, values in _all_debrid_settings(account["key"], account["username"]).items():
+        try:
+            addon = xbmcaddon.Addon(addon_id)
+        except RuntimeError:
+            continue
+        try:
+            root = Path(xbmcvfs.translatePath(addon.getAddonInfo("path")))
+            settings = ElementTree.parse(root / "resources" / "settings.xml")
+            declared = {node.get("id") for node in settings.iter("setting")}
+            # The Chains' general Debrid switch can affect other services.
+            updates = {key: value for key, value in values.items() if key in declared and key != "debrid_use"}
+            if not updates:
+                deferred += 1
+                continue
+            for key, value in updates.items():
+                addon.setSetting(key, value)
+            if all(addon.getSetting(key) == value for key, value in updates.items()):
+                synced += 1
+            else:
+                deferred += 1
+        except (OSError, RuntimeError, ValueError, ElementTree.ParseError):
+            deferred += 1
+    for addon_id, cache_prefix in NATIVE_DEBRID_ADDONS.items():
+        try:
+            addon = xbmcaddon.Addon(addon_id)
+        except RuntimeError:
+            continue
+        try:
+            if _sync_live_native_all_debrid(addon, cache_prefix, account["key"], account["username"]):
+                synced += 1
+            else:
+                deferred += 1
+        except (OSError, RuntimeError, ValueError, sqlite3.Error):
+            deferred += 1
+    return synced, deferred
+
+
+def apply(staged_userdata, data_root, profile_addons, alldebrid, magnolia, current_guide):
+    target = Path(staged_userdata) / "addon_data"
+    local = Path(data_root)
+    key, username = alldebrid["key"], alldebrid["username"]
+    for addon_id, values in _all_debrid_settings(key, username).items():
         if addon_id in profile_addons:
             _apply_settings(target / addon_id / "settings.xml", values)
-    for addon_id in ("plugin.video.forge", "plugin.video.gears"):
+    for addon_id in NATIVE_DEBRID_ADDONS:
         if addon_id in profile_addons:
             relative = Path(addon_id) / "databases" / "settings.db"
             _apply_native_all_debrid(target / relative, local / relative, key, username)
