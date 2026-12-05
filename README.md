@@ -2,7 +2,7 @@
 
 Install individual add-ons from the KingBlap Kodi Repository, or install a complete public or private build with **KingBlap Wizard 1.0.86**. Builds are available for **Kodi 21.3** and **Kodi 22**.
 
-Updated November 7, 2026.
+Updated December 5, 2026.
 
 **Kodi File Manager source:** https://kingblap.github.io/
 
@@ -14,8 +14,8 @@ Updated November 7, 2026.
 | --- | --- | --- | --- | --- |
 | Kodi 21.3 | Public | 1.0.36 | 64 | No private code required |
 | Kodi 22 | Public | 1.0.36 | 64 | No private code required |
-| Kodi 21.3 | Private | 1.0.63 | 87 | 16-digit private access code |
-| Kodi 22 | Private | 1.0.76 | 87 | 16-digit private access code |
+| Kodi 21.3 | Private | 1.0.64 | 87 | 16-digit private access code |
+| Kodi 22 | Private | 1.0.77 | 87 | 16-digit private access code |
 
 Choose the build for the **Kodi version installed on your device**, whether Kodi runs on Windows, Android/Fire TV, Linux, or macOS. The archives contain portable add-on files and settings; Kodi obtains device-specific native components, including IPTV Simple and InputStream components, from a compatible repository when available. Keep Kodi's official add-on repository enabled and allow Kodi to install dependencies. A package check cannot guarantee that every third-party service works on every device.
 
@@ -68,12 +68,12 @@ The private build access code is separate from any IPTV username or password. Ke
 2. Open the Wizard's information page from **Add-ons → open box/package icon → My add-ons → Program add-ons → KingBlap Wizard**, then choose **Configure**.
 3. Under **Private build access**, enter the **16-digit private build access code**. Leave **Build service URL** at its default unless you received a replacement address.
 4. Open **Add-ons → Program add-ons → KingBlap Wizard → Private Builds**.
-5. Select **Private KingBlap Build for Kodi 21.3 (1.0.63)** on Kodi 21.3, or **Private KingBlap Build for Kodi 22 (1.0.76)** on Kodi 22.
+5. Select **Private KingBlap Build for Kodi 21.3 (1.0.64)** on Kodi 21.3, or **Private KingBlap Build for Kodi 22 (1.0.77)** on Kodi 22.
 6. Review the notice about restoring saved add-on settings, choose **Install build**, and leave Kodi open until installation finishes. If the Wizard asks to reload IPTV Simple, accept the prompt. On Android/Fire TV, Kodi may close; reopen it after it exits.
 
 The private releases are served through the protected Cloudflare build service. They contain selected saved profiles and may contain account settings and credentials. A private build can replace matching saved profiles on the device. Do not share the access code or private ZIPs.
 
-The Cloudflare build listing points to private versions **1.0.63** and **1.0.76**, but an existing Kodi installation stays on its installed build until you select and install the matching version in the Wizard. Install after stopping playback, then reopen Kodi. The Wizard asks GIPTV to prepare a current guide before starting IPTV Simple on a fresh install. This first download may take several minutes. If the guide source is unavailable, the build still enables IPTV Simple and GIPTV retries later.
+The Cloudflare build listing points to private versions **1.0.64** and **1.0.77**, but an existing Kodi installation stays on its installed build until you select and install the matching version in the Wizard. Install after stopping playback, then reopen Kodi. The Wizard asks GIPTV to prepare a current guide before starting IPTV Simple on a fresh install. This first download may take several minutes. If the guide source is unavailable, the build still enables IPTV Simple and GIPTV retries later.
 
 When applying these private builds, Wizard 1.0.86 removes the Forge and C.O.S.M.O.S video add-ons while retaining their saved profiles for recovery. It queues a reset of their stale Xonfluence shortcuts for the next Kodi start. It preserves the earlier installer fixes: Xonfluence shortcut restoration for remaining add-ons, interrupted-install recovery, and handling Kodi's first-time IPTV Simple Client prompt when Xonfluence reports an empty dialog heading. For a private update, it keeps an existing current guide that matches the playlist. On a first install with no valid guide, it tries to download the guide before starting IPTV Simple; the GIPTV instance remains enabled. The installer briefly pauses the PVR client while replacing its settings, then verifies it is enabled. IPTV Simple can reimport local files on its 120-minute timer. Kodi 22 also uses local-file change watching when its IPTV Simple version supports it. A timed import can briefly affect playback. Automatic prompt handling passed mock checks but has not been tested on a first-time device install. On Android/Fire TV, reopen Kodi after the Wizard closes it.
 
@@ -103,6 +103,7 @@ The private video add-ons are Absolution, Dailymotion, The Gears, Genocide, GIPT
 
 | Release | Change |
 | --- | --- |
+| **Private Builds 1.0.64 and 1.0.77** | Updated Absolution to 4.4.2, The Gears to 2.4.5, Genocide to 7.0.0, and The Chains to 6.0.3. Automatic add-on updates remain enabled. Public builds are unchanged. |
 | **Wizard 1.0.86 / Private Builds 1.0.63 and 1.0.76** | When these private builds are applied, queues a reset of stale Forge and C.O.S.M.O.S Xonfluence shortcuts for Kodi's next start. The cleanup is limited to these two entries. Local regression and archive checks passed; live verification of this Wizard update is pending. |
 | **Wizard 1.0.85 / Private Builds 1.0.62 and 1.0.75** | Removed Forge and C.O.S.M.O.S video add-ons from both private archives and retained their saved profiles for recovery. Shared dependencies, GIPTV, IPTV Simple settings, and the guide are retained. Both ZIPs passed archive integrity, dependency, and Wizard validation. Kodi 22 build 1.0.75 installed on a Fire Stick and removed both add-ons, but stale Xonfluence shortcuts reappeared after restart; Wizard 1.0.86 addresses that restart path. Kodi 21.3 Android remains untested. |
 | **Wizard 1.0.84** | Added recognition of Kodi's first-time native IPTV Simple Client install prompt when Xonfluence reports an empty dialog heading. This automatic prompt handling passed mock checks but has not yet been tested on a first-time device install. |
@@ -130,7 +131,7 @@ Older public download parts remain available for existing Wizard installs. Updat
 - **A dependency cannot install:** enable Kodi's official add-on repository, check the device's connection and free storage, and retry the compatible dependency.
 - **Installation stops or Kodi closes:** update to Wizard 1.0.86, which retains interrupted-install transaction recovery and handling for Kodi's first-time IPTV Simple Client prompt under Xonfluence. Reopen Kodi and the Wizard. If Kodi asks to install the native IPTV Simple Client, accept the prompt. If the build did not finish, retry after checking free space; the Wizard needs room for the download, staged add-ons, and recovery data. Automatic prompt handling still needs a live first-install test.
 - **IPTV Simple is enabled but the guide is empty after a private build apply:** allow the first GIPTV guide download to complete. Kodi 22's local-file watcher can reload a finished guide when the installed IPTV Simple version supports it; Kodi 21.3 may wait up to 120 minutes for its next timed import. If the XMLTV file has current programmes but Kodi still shows only channels, use **Settings → PVR & Live TV → Guide → Clear data** once while playback is stopped; Kodi will reimport the guide. [Kodi documents this guide-cache action](https://kodi.wiki/view/Settings/Live_TV/Guide). If the file stays empty, check the Kodi log for the GIPTV sync error.
-- **GIPTV still resets or Kodi exits after installing a private build:** check that the installed build is 1.0.63 for Kodi 21.3 or 1.0.76 for Kodi 22, with Wizard 1.0.86. If the problem continues, collect a fresh Kodi log and Android exit reason. Both archives passed package and Wizard checks; long-running stability still needs device observation.
+- **GIPTV still resets or Kodi exits after installing a private build:** check that the installed build is 1.0.64 for Kodi 21.3 or 1.0.77 for Kodi 22, with Wizard 1.0.86. If the problem continues, collect a fresh Kodi log and Android exit reason. Both archives passed package and Wizard checks; long-running stability still needs device observation.
 - **The public IPTV guide or playlist is unavailable:** the public build uses the PC Kodi PVR URLs. They contain credentials and are shared with every ZIP download; contact the owner if they need to be changed.
 - **Otaku changes version after installation:** the public ZIP installs Otaku 5.3.4, but Kodi can update it later. To keep 5.3.4, open **Add-ons → My add-ons → Video add-ons → Otaku → Information** and turn off **Auto-update** for Otaku.
 
@@ -228,10 +229,10 @@ Kodi 21.3 and Kodi 22 each have 87 bundled packages. A dash means that package i
 | `metadata.generic.albums` | 1.0.20 | 1.0.20 |
 | `metadata.generic.artists` | 1.0.20 | 1.0.20 |
 | `metadata.tvshows.themoviedb.org.python` | 2.0.9 | 2.0.9 |
-| `plugin.video.absolution` | 4.4.1 | 4.4.1 |
+| `plugin.video.absolution` | 4.4.2 | 4.4.2 |
 | `plugin.video.dailymotion_com` | 2.4.5 | 2.4.5 |
-| `plugin.video.gears` | 2.4.3 | 2.4.3 |
-| `plugin.video.genocide` | 6.9.9 | 6.9.9 |
+| `plugin.video.gears` | 2.4.5 | 2.4.5 |
+| `plugin.video.genocide` | 7.0.0 | 7.0.0 |
 | `plugin.video.giptv` | 3.1.3 | 3.1.3 |
 | `plugin.video.homelander` | 1.3.1 | 1.3.1 |
 | `plugin.video.jet_guide` | 0.0.21 | 0.0.21 |
@@ -240,7 +241,7 @@ Kodi 21.3 and Kodi 22 each have 87 bundled packages. A dash means that package i
 | `plugin.video.madtitansports` | 2.0.45 | 2.0.45 |
 | `plugin.video.otaku` | 5.3.4 | 5.3.4 |
 | `plugin.video.tatv2` | 1.0.3 | 1.0.3 |
-| `plugin.video.thechains` | 6.0.1 | 6.0.1 |
+| `plugin.video.thechains` | 6.0.3 | 6.0.3 |
 | `plugin.video.watchnixtoons2` | 0.14.23 | 0.14.23 |
 | `plugin.video.zoro` | 1.1.9 | 1.1.9 |
 | `program.easyplayerswitch` | 1.1.0 | 1.1.0 |
