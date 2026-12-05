@@ -266,7 +266,7 @@ def _get_builds(ticket=None, public_build=False):
         return []
     label = "public" if public_build else "private"
     if not ticket:
-        raise AccessDenied("Sign in to private builds before opening the catalog.")
+        raise AccessDenied("KingBlap could not verify access to the private build catalog.")
     content = _fetch(_api_url(BUILDS_PATH), 1024 * 1024, ticket).decode("utf-8-sig")
     payload = json.loads(content)
     if not isinstance(payload, dict) or not isinstance(payload.get("builds"), list):
@@ -1447,7 +1447,7 @@ def _download_archive(build_id, destination, progress, ticket=None, public_build
         _download_public_archive(destination, progress, build_id)
         return
     if not ticket:
-        raise AccessDenied("Sign in to private builds before downloading.")
+        raise AccessDenied("KingBlap could not verify access to this private download.")
     route = BUILDS_PATH
     url = _api_url(
         "{}/{}/download".format(route, urllib.parse.quote(build_id, safe=""))
@@ -2229,7 +2229,7 @@ def _install(name, build_id, ticket, public_build=False, local_archive=None, acc
         if accounts and not public_build and profile_mode == PROFILE_DATA_MODE:
             account_profiles.apply(
                 staged_userdata, data_root, profile_addon_data_ids, *accounts,
-                _current_guide_matches_playlist,
+                _current_guide_matches_playlist, disabled=_disabled_all_debrid(),
             )
         staged_skin_settings = os.path.join(
             staged_userdata,
@@ -2923,22 +2923,71 @@ def _report_private_failure(error):
     xbmcgui.Dialog().ok("KingBlap Wizard", str(error))
 
 
+def _disabled_all_debrid():
+    return account_gate.disabled_all_debrid(ADDON, account_profiles.MANAGED_ALLDEBRID_ADDONS)
+
+
+def _link_all_debrid():
+    if not account_gate.wait_for_wizard_settings(ADDON.getAddonInfo("id")):
+        return
+    dialog = xbmcgui.Dialog()
+    saved = account_gate.saved_all_debrid(ADDON)
+    if saved and not dialog.yesno(
+        "AllDebrid", "Linked as {}. Link a different account?".format(saved["username"]),
+        yeslabel="Link different account", nolabel="Keep account",
+    ):
+        return
+    account = account_gate.link_all_debrid(ADDON)
+    if not account:
+        return
+    synced, deferred = account_profiles.sync_installed_all_debrid(account, disabled=_disabled_all_debrid())
+    message = "AllDebrid linked to KingBlap Wizard."
+    if synced:
+        message += " Updated compatible installed add-ons."
+    if deferred:
+        message += " Some installed add-ons could not be fully updated. Your choices are saved."
+    dialog.ok("AllDebrid", message)
+
+
+def _configure_all_debrid_addons():
+    if not account_gate.wait_for_wizard_settings(ADDON.getAddonInfo("id")):
+        return
+    dialog = xbmcgui.Dialog()
+    addons = tuple(account_profiles.MANAGED_ALLDEBRID_ADDONS.items())
+    current = _disabled_all_debrid()
+    selected = dialog.multiselect(
+        "Add-ons that can use AllDebrid", [name for _, name in addons],
+        preselect=[index for index, (addon_id, _) in enumerate(addons) if addon_id not in current],
+    )
+    if selected is None:
+        return
+    disabled = frozenset(addon_id for index, (addon_id, _) in enumerate(addons) if index not in selected)
+    if disabled == current or not account_gate.save_disabled_all_debrid(ADDON, disabled):
+        return
+    account = account_gate.saved_all_debrid(ADDON)
+    if account:
+        _, deferred = account_profiles.sync_installed_all_debrid(account, disabled=disabled)
+        message = "AllDebrid add-on choices saved."
+        if deferred:
+            message += " Some installed add-ons could not be fully updated."
+            if "plugin.video.gears" in disabled and "script.module.resolveurl" not in disabled:
+                message += " Gears can still use AllDebrid through the shared ResolveURL module."
+    else:
+        message = "AllDebrid add-on choices saved. Link AllDebrid to use them."
+    dialog.ok("AllDebrid add-ons", message)
+
+
 def main():
     handle = int(sys.argv[1])
     query = urllib.parse.parse_qs(sys.argv[2][1:]) if len(sys.argv) > 2 and sys.argv[2].startswith("?") else {}
     category = query.get("category", [""])[0]
     action = query.get("action", [""])[0]
-    if action == "sign-in":
+    if action in ("sign-in", "all-debrid-addons"):
         try:
-            account = account_gate.link_all_debrid(ADDON)
-            if account:
-                synced, deferred = account_profiles.sync_installed_all_debrid(account)
-                message = "AllDebrid linked to KingBlap Wizard."
-                if synced:
-                    message += " Updated compatible installed add-ons."
-                if deferred:
-                    message += " The Wizard can apply this link to other supported add-ons during a private build install."
-                xbmcgui.Dialog().ok("AllDebrid", message)
+            if action == "sign-in":
+                _link_all_debrid()
+            else:
+                _configure_all_debrid_addons()
         except ValueError as error:
             xbmcgui.Dialog().ok("AllDebrid", str(error))
         xbmcplugin.endOfDirectory(handle, succeeded=True, cacheToDisc=False)
@@ -2974,7 +3023,7 @@ def main():
             handle,
             "Private Builds",
             "private",
-            "Sign in with your access code, AllDebrid, and Magnolia to open the private build catalog.",
+            "Uses your saved access code, AllDebrid link, and GIPTV account.",
         )
         xbmcplugin.endOfDirectory(handle, succeeded=True, cacheToDisc=False)
         return

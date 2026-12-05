@@ -18,13 +18,26 @@ import xbmcvfs
 from . import alldebrid_login, giptv_login
 
 
-USER_AGENT = "KingBlap-Wizard/1.0.89 Kodi"
+USER_AGENT = "KingBlap-Wizard/1.0.92 Kodi"
 SESSION_PROPERTY = "plugin.program.kingblapwizard.private_session"
 MAGNOLIA_FIELDS = ("server", "username", "password")
+DENIAL_MESSAGES = {
+    "access_code_rejected": "Check Private Access Code in Wizard Settings.",
+    "giptv_server_rejected": "KingBlap rejected the GIPTV server address. Check Server in Wizard Settings.",
+    "giptv_credentials_rejected": "Your GIPTV provider rejected the saved username or password.",
+    "alldebrid_rejected": "AllDebrid rejected the saved link. Open AllDebrid in Wizard Settings to link again.",
+    "alldebrid_location": "AllDebrid needs approval for the download server location. Check your AllDebrid verification email, then open Private Builds again.",
+    "alldebrid_network_restricted": "AllDebrid is blocking the download server's network. Check the account's location restrictions with AllDebrid support.",
+}
 
 
 class AccessDenied(ValueError):
     """The private build service rejected or expired authorization."""
+
+    def __init__(self, message, reason=None, giptv_verified=False):
+        super().__init__(message)
+        self.reason = reason
+        self.giptv_verified = giptv_verified
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -53,12 +66,24 @@ def _post(url, payload):
             data = response.read(limit + 1)
     except HTTPError as error:
         if error.code in (401, 403):
-            raise AccessDenied("Private sign-in was refused. Check the access code and both accounts.") from None
+            try:
+                with error:
+                    details = json.loads(error.read(4096))
+            except (OSError, ValueError):
+                details = {}
+            reason = details.get("errorCode") if isinstance(details, dict) else None
+            if isinstance(details, dict) and details.get("error") == "The GIPTV server is not approved for this build.":
+                reason = "giptv_server_rejected"
+            if not isinstance(reason, str):
+                reason = None
+            message = DENIAL_MESSAGES.get(reason, "Check your private access code, GIPTV account, and AllDebrid link.")
+            verified = isinstance(details, dict) and details.get("giptvVerified") is True
+            raise AccessDenied(message, reason, verified) from None
         if error.code == 429:
-            raise ValueError("Too many private sign-in attempts. Wait before retrying.") from None
-        raise ValueError("The KingBlap private sign-in service could not validate this request.") from None
+            raise ValueError("Too many private build requests. Wait before retrying.") from None
+        raise ValueError("KingBlap could not check access to Private Builds.") from None
     except OSError:
-        raise ValueError("Could not reach the KingBlap private sign-in service.") from None
+        raise ValueError("Could not reach the KingBlap private build service.") from None
     if len(data) <= limit:
         try:
             result = json.loads(data)
@@ -66,7 +91,7 @@ def _post(url, payload):
                 return result
         except (UnicodeError, ValueError):
             pass
-    raise ValueError("The KingBlap private sign-in service returned an invalid response.")
+    raise ValueError("The KingBlap private build service returned an invalid response.")
 
 
 def settings_at(path):
@@ -100,7 +125,7 @@ def clear():
     xbmcgui.Window(10000).clearProperty(SESSION_PROPERTY)
 
 
-def _wait_for_wizard_settings(addon_id):
+def wait_for_wizard_settings(addon_id):
     """Wait for Kodi's native save-and-close before writing through the add-on API."""
     deadline = time.monotonic() + 2
     while (
@@ -117,18 +142,50 @@ def _wait_for_wizard_settings(addon_id):
 def link_all_debrid(addon):
     """Link AllDebrid separately from the private catalog requirements."""
     addon_id = addon.getAddonInfo("id")
-    if not _wait_for_wizard_settings(addon_id):
+    if not wait_for_wizard_settings(addon_id):
         return None
     try:
         account = alldebrid_login.sign_in(xbmcgui.DialogProgress())
     except alldebrid_login.AllDebridLoginError as error:
         raise ValueError(str(error)) from None
-    if account is None or not _wait_for_wizard_settings(addon_id):
+    if account is None or not wait_for_wizard_settings(addon_id):
         return None
 
-    addon = xbmcaddon.Addon(addon_id)
-    profile = Path(xbmcvfs.translatePath(addon.getAddonInfo("profile"))) / "settings.xml"
     updates = {"alldebrid_" + field: account[field] for field in ("username", "key")}
+    _save_wizard_settings(addon, updates, "Kodi could not save the AllDebrid link. Try again.")
+    clear()
+    return account
+
+
+def saved_all_debrid(addon):
+    key = addon.getSetting("alldebrid_key")
+    username = addon.getSetting("alldebrid_username")
+    return {"key": key, "username": username} if key and username else None
+
+
+def disabled_all_debrid(addon, managed):
+    try:
+        disabled = json.loads(addon.getSetting("alldebrid_disabled_addons"))
+        if isinstance(disabled, list):
+            return frozenset(id_ for id_ in disabled if isinstance(id_, str) and id_ in managed)
+    except (TypeError, ValueError):
+        pass
+    return frozenset()
+
+
+def save_disabled_all_debrid(addon, disabled):
+    if not wait_for_wizard_settings(addon.getAddonInfo("id")):
+        return False
+    _save_wizard_settings(
+        addon, {"alldebrid_disabled_addons": json.dumps(sorted(disabled), separators=(",", ":"))},
+        "Kodi could not save the AllDebrid add-on choices. Try again.",
+    )
+    return True
+
+
+def _save_wizard_settings(addon, updates, failure):
+    addon = xbmcaddon.Addon(addon.getAddonInfo("id"))
+    profile = Path(xbmcvfs.translatePath(addon.getAddonInfo("profile"))) / "settings.xml"
     previous = {setting: addon.getSetting(setting) for setting in updates}
     try:
         for setting, value in updates.items():
@@ -144,9 +201,7 @@ def link_all_debrid(addon):
                 addon.setSetting(setting, value)
             except (OSError, RuntimeError, ValueError):
                 pass
-        raise ValueError("Kodi could not save the AllDebrid link. Try again.") from None
-    clear()
-    return account
+        raise ValueError(failure) from None
 
 
 def _cached(window, fingerprint):
@@ -180,16 +235,16 @@ def authorize(addon, data_root, base, trusted_base, code):
         return ticket, alldebrid, magnolia
 
     if not all(magnolia.values()):
-        raise ValueError("Enter your Magnolia server, username, and password in Wizard settings.")
+        raise ValueError("Enter your GIPTV server, username, and password in Wizard Settings.")
     provider = giptv_login._provider_address(magnolia["server"].strip())
     if not provider:
-        raise ValueError("Enter a valid Magnolia server address in Wizard settings.")
-    # The trusted Worker validates Magnolia with the provider. Kodi needs only
+        raise ValueError("Enter a valid GIPTV server address in Wizard Settings.")
+    # The trusted Worker validates GIPTV with the provider. Kodi needs only
     # the normalized local settings; it does not make another password request.
     magnolia["server"] = provider
     policy = _post(base + "/v1/account-policy", {})
     if policy.get("accountSetup") != 1 or policy.get("mode") != "catalog":
-        raise ValueError("The KingBlap service does not support verified private build sign-in yet.")
+        raise ValueError("The KingBlap service does not support the current private build access checks.")
 
     try:
         alldebrid = alldebrid_login.validate_saved(alldebrid["key"])
@@ -199,12 +254,31 @@ def authorize(addon, data_root, base, trusted_base, code):
         raise ValueError(str(error)) from None
     if alldebrid is None:
         return None
-    result = _post(base + "/v1/session", {
+    payload = {
         "code": code,
         "accountSetup": 1,
         "alldebrid": {"key": alldebrid["key"]},
         "giptv": magnolia,
-    })
+    }
+    try:
+        result = _post(base + "/v1/session", payload)
+    except AccessDenied as error:
+        if error.reason != "giptv_server_rejected":
+            raise
+        existing = settings_at(Path(data_root) / "plugin.video.giptv" / "settings.xml")
+        saved_server = giptv_login._provider_address(existing.get("server", "").strip())
+        same_login = all(existing.get(field) == magnolia[field] for field in ("username", "password"))
+        if not same_login or not saved_server or saved_server == magnolia["server"]:
+            raise
+        # Only retry with the already configured local GIPTV server for this
+        # same account. The Worker still enforces its own provider allowlist.
+        magnolia = {**magnolia, "server": saved_server}
+        try:
+            result = _post(base + "/v1/session", {**payload, "giptv": magnolia})
+        except AccessDenied as retry:
+            if retry.giptv_verified:
+                addon.setSetting("magnolia_server", saved_server)
+            raise
     ticket = result.get("ticket")
     lifetime = result.get("expiresInSeconds")
     if (
