@@ -22,6 +22,8 @@ import xbmcgui
 import xbmcplugin
 import xbmcvfs
 
+from resources.lib import account_gate, account_profiles
+
 
 ADDON = xbmcaddon.Addon()
 ADDON_ID = ADDON.getAddonInfo("id")
@@ -77,6 +79,7 @@ PUBLIC_SKIN_ID = "skin.xonfluence"
 ONEPLAY_REPO_ID = "One.repo"
 WEATHER_ID = "weather.gismeteo"
 PVR_ADDON_ID = "pvr.iptvsimple"
+GIPTV_ADDON_ID = "plugin.video.giptv"
 KODI_REQUIRED_ADDON_LABELS = {
     "pvr.iptvsimple": "iptv simple client",
     "inputstream.adaptive": "inputstream adaptive",
@@ -155,8 +158,7 @@ def _platform_name():
     return "this Kodi device"
 
 
-class AccessDenied(ValueError):
-    """The private KingBlap API rejected the configured access code."""
+AccessDenied = account_gate.AccessDenied
 
 
 def _log(message, level=xbmc.LOGINFO):
@@ -232,30 +234,30 @@ def _api_url(path):
     return base.rstrip("/") + path
 
 
-def _fetch(url, max_bytes, access_code=None):
+def _fetch(url, max_bytes, ticket=None):
     headers = {
-        "User-Agent": "KingBlap-Wizard/1.0.77 Kodi",
+        "User-Agent": account_gate.USER_AGENT,
         "Accept": "application/json",
     }
-    if access_code:
-        headers["Authorization"] = "Bearer {}".format(access_code)
+    if ticket:
+        headers["Authorization"] = "Bearer {}".format(ticket)
     request = urllib.request.Request(url, headers=headers)
     try:
-        with urllib.request.urlopen(request, timeout=45) as response:
+        with account_gate.open_request(request, 45) as response:
             length = response.headers.get("Content-Length")
             if length and int(length) > max_bytes:
                 raise ValueError("The download is larger than the wizard limit.")
             data = response.read(max_bytes + 1)
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403):
-            raise AccessDenied("The access code was not accepted.")
+            raise AccessDenied("The private build session expired or was refused.")
         raise
     if len(data) > max_bytes:
         raise ValueError("The download is larger than the wizard limit.")
     return data
 
 
-def _get_builds(access_code=None, public_build=False):
+def _get_builds(ticket=None, public_build=False):
     if KODI_MAJOR == 21 and public_build:
         return [(KODI21_PUBLIC_BUILD_ID, KODI21_PUBLIC_BUILD_NAME)]
     if KODI_MAJOR == 22 and public_build:
@@ -263,7 +265,9 @@ def _get_builds(access_code=None, public_build=False):
     if KODI_MAJOR not in (21, 22) and public_build:
         return []
     label = "public" if public_build else "private"
-    content = _fetch(_api_url(BUILDS_PATH), 1024 * 1024, access_code).decode("utf-8-sig")
+    if not ticket:
+        raise AccessDenied("Sign in to private builds before opening the catalog.")
+    content = _fetch(_api_url(BUILDS_PATH), 1024 * 1024, ticket).decode("utf-8-sig")
     payload = json.loads(content)
     if not isinstance(payload, dict) or not isinstance(payload.get("builds"), list):
         raise ValueError("The {} build list is not valid JSON.".format(label))
@@ -785,6 +789,11 @@ def _validate_archive(archive, expected_public=None):
         raise ValueError("The build information does not identify the Thomasville, North Carolina weather setup.")
     skin_colors = build_info.get("skin_colors")
     skin_font = build_info.get("skin_font")
+    persist_private_skin_font = build_info.get("persist_private_skin_font", False)
+    if not isinstance(persist_private_skin_font, bool) or (
+        persist_private_skin_font and (distribution != "private" or skin_font != "Massive")
+    ):
+        raise ValueError("The build contains an invalid private font startup preference.")
     screensaver_addon = build_info.get("screensaver_addon")
     builtin_dim_screensaver = screensaver_addon == BUILTIN_DIM_SCREENSAVER_ID
     if screensaver_addon is not None and (
@@ -830,6 +839,17 @@ def _validate_archive(archive, expected_public=None):
     profile_mode = build_info.get("profile_data_mode", "settings-only")
     if profile_mode not in ("settings-only", PROFILE_DATA_MODE):
         raise ValueError("The build information contains an unsupported add-on profile mode.")
+    keep_private_iptv = build_info.get("keep_private_iptv_on_appearance_upgrade", False)
+    if type(keep_private_iptv) is not bool or (
+        keep_private_iptv and (
+            expected_public is not False
+            or distribution != "private"
+            or profile_mode != PROFILE_DATA_MODE
+            or GIPTV_ADDON_ID not in packages
+            or not {GIPTV_ADDON_ID, PVR_ADDON_ID}.issubset(profile_addon_data_ids)
+        )
+    ):
+        raise ValueError("The build contains invalid private IPTV preservation settings.")
     declared_profile_ids = build_info.get("profile_addon_data_ids", [])
     if not isinstance(declared_profile_ids, list) or any(
         not isinstance(addon_id, str)
@@ -1056,6 +1076,8 @@ def _validate_archive(archive, expected_public=None):
         sorted(reset_addon_data_ids),
         skin_colors,
         skin_font,
+        persist_private_skin_font,
+        keep_private_iptv,
         screensaver_addon,
         auto_update_addons is True,
         archive_skin_id,
@@ -1418,25 +1440,26 @@ def _download_public_archive(destination, progress, build_id):
             raise IOError("The {} public build download failed its integrity check.".format(build_label))
 
 
-def _download_archive(build_id, destination, progress, access_code=None, public_build=False):
+def _download_archive(build_id, destination, progress, ticket=None, public_build=False):
     if public_build:
         if build_id not in (KODI21_PUBLIC_BUILD_ID, KODI22_PUBLIC_BUILD_ID):
             raise ValueError("The selected public build is not valid.")
         _download_public_archive(destination, progress, build_id)
         return
-    route = "/v1/builds"
+    if not ticket:
+        raise AccessDenied("Sign in to private builds before downloading.")
+    route = BUILDS_PATH
     url = _api_url(
         "{}/{}/download".format(route, urllib.parse.quote(build_id, safe=""))
     )
     headers = {
-        "User-Agent": "KingBlap-Wizard/1.0.77 Kodi",
+        "User-Agent": account_gate.USER_AGENT,
         "Accept": "application/zip",
+        "Authorization": "Bearer {}".format(ticket),
     }
-    if access_code:
-        headers["Authorization"] = "Bearer {}".format(access_code)
     request = urllib.request.Request(url, headers=headers)
     try:
-        with urllib.request.urlopen(request, timeout=60) as response:
+        with account_gate.open_request(request, 60) as response:
             length = response.headers.get("Content-Length")
             expected = int(length) if length else None
             if expected and expected > DOWNLOAD_LIMIT:
@@ -1460,7 +1483,7 @@ def _download_archive(build_id, destination, progress, access_code=None, public_
                 raise IOError("The build download was incomplete.")
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403):
-            raise AccessDenied("The access code was not accepted.")
+            raise AccessDenied("The private build session expired or was refused.")
         if exc.code == 404:
             raise ValueError("The selected build is not available.")
         raise
@@ -1792,6 +1815,24 @@ def _apply_skin_settings(skin_id=SKIN_ID):
     _activate_skin(skin_id)
 
 
+def _queue_private_skin_font(skin_id, font):
+    marker_dir = os.path.join(_path("special://profile/addon_data"), ADDON_ID)
+    marker = os.path.join(marker_dir, "pending-private-font.json")
+    if font is None:
+        try:
+            os.remove(marker)
+        except FileNotFoundError:
+            pass
+        return
+    os.makedirs(marker_dir, exist_ok=True)
+    temporary = marker + ".tmp"
+    with open(temporary, "w", encoding="utf-8") as marker_file:
+        json.dump({"skin": skin_id, "font": font}, marker_file)
+        marker_file.flush()
+        os.fsync(marker_file.fileno())
+    os.replace(temporary, marker)
+
+
 def _request_skin_reapply(skin_id=SKIN_ID, removed_addons=()):
     marker_dir = os.path.join(_path("special://profile/addon_data"), ADDON_ID)
     os.makedirs(marker_dir, exist_ok=True)
@@ -1905,7 +1946,39 @@ def _stop_playback_for_install():
     _log("Playback stopped; build preparation can begin.")
 
 
-def _install(name, build_id, access_code, public_build=False, local_archive=None):
+def _can_keep_private_iptv(addon_root, data_root, giptv_version):
+    """Recognize a configured GIPTV/IPTV Simple pair without touching its files."""
+    if (
+        _installed_addon_version(addon_root, GIPTV_ADDON_ID) != giptv_version
+        or _get_addon_enabled(PVR_ADDON_ID) is None
+    ):
+        return False
+    giptv_root = os.path.join(data_root, GIPTV_ADDON_ID)
+    pvr_root = os.path.join(data_root, PVR_ADDON_ID)
+    export_root = os.path.join(giptv_root, "iptv_simple")
+    expected = tuple(
+        "special://profile/addon_data/{}/iptv_simple/{}".format(GIPTV_ADDON_ID, name)
+        for name in ("playlist.m3u8", "epg.xml")
+    )
+    try:
+        if not os.path.isfile(os.path.join(giptv_root, "settings.xml")) or not all(
+            os.path.isfile(os.path.join(export_root, name))
+            and os.path.getsize(os.path.join(export_root, name)) > 0
+            for name in ("playlist.m3u8", "epg.xml")
+        ):
+            return False
+        for name in os.listdir(pvr_root):
+            if not re.fullmatch(r"instance-settings-\d+\.xml", name):
+                continue
+            with open(os.path.join(pvr_root, name), "rb") as instance:
+                if _pvr_profile_sources(instance.read()) == expected:
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def _install(name, build_id, ticket, public_build=False, local_archive=None, accounts=None):
     target_kodi_major = _private_build_kodi_major(build_id) if not public_build else None
     if target_kodi_major is not None and target_kodi_major != KODI_MAJOR:
         target_version = "21.3" if target_kodi_major == 21 else str(target_kodi_major)
@@ -2041,7 +2114,7 @@ def _install(name, build_id, access_code, public_build=False, local_archive=None
             _copy_local_archive(local_archive, archive_path, progress)
         else:
             _download_archive(
-                build_id, archive_path, progress, access_code, public_build=public_build
+                build_id, archive_path, progress, ticket, public_build=public_build
             )
         with zipfile.ZipFile(archive_path, "r") as archive:
             (
@@ -2055,17 +2128,30 @@ def _install(name, build_id, access_code, public_build=False, local_archive=None
                 reset_addon_data_ids,
                 skin_colors,
                 skin_font,
+                persist_private_skin_font,
+                keep_private_iptv,
                 screensaver_addon,
                 auto_update_addons,
                 build_skin_id,
             ) = _validate_archive(archive, expected_public=public_build)
+            preserve_private_iptv = keep_private_iptv and _can_keep_private_iptv(
+                addon_root, data_root, packages[GIPTV_ADDON_ID]
+            )
+            if preserve_private_iptv and accounts:
+                preserve_private_iptv = account_profiles.same_tv_login(data_root, accounts[1])
+            if preserve_private_iptv:
+                profile_addon_data_ids = [
+                    addon_id for addon_id in profile_addon_data_ids
+                    if addon_id not in (GIPTV_ADDON_ID, PVR_ADDON_ID)
+                ]
+                _log("Keeping the existing GIPTV and IPTV Simple setup during the appearance update.")
             required_dependencies = _required_external_dependencies(archive, packages)
             free_space = shutil.disk_usage(home).free
             if free_space < expanded_size + os.path.getsize(archive_path) + 64 * 1024 * 1024:
                 raise OSError("There is not enough free storage to unpack this build safely.")
             if progress.iscanceled():
                 raise InterruptedError("Build installation was cancelled.")
-            if not public_build and "plugin.video.giptv" in packages:
+            if not public_build and not preserve_private_iptv and GIPTV_ADDON_ID in packages:
                 progress.update(5, "Preparing the private IPTV profile…")
                 if PVR_ADDON_ID in profile_addon_data_ids:
                     # Keep IPTV Simple running through the potentially long
@@ -2140,6 +2226,11 @@ def _install(name, build_id, access_code, public_build=False, local_archive=None
                 if count % 50 == 0:
                     xbmc.sleep(1)
 
+        if accounts and not public_build and profile_mode == PROFILE_DATA_MODE:
+            account_profiles.apply(
+                staged_userdata, data_root, profile_addon_data_ids, *accounts,
+                _current_guide_matches_playlist,
+            )
         staged_skin_settings = os.path.join(
             staged_userdata,
             "addon_data",
@@ -2182,7 +2273,7 @@ def _install(name, build_id, access_code, public_build=False, local_archive=None
                 if _pvr_profile_sources(pvr_profile_data) is None:
                     raise ValueError("The public build's IPTV Simple playlist or guide source is empty.")
                 _log("Prepared the public IPTV Simple playlist and guide settings for restoration.")
-            if "plugin.video.giptv" in packages:
+            if not preserve_private_iptv and GIPTV_ADDON_ID in packages:
                 if public_build:
                     _prime_giptv_startup_state(staged_userdata)
                 else:
@@ -2203,6 +2294,8 @@ def _install(name, build_id, access_code, public_build=False, local_archive=None
                 for extension in manifest.findall("extension")
             ):
                 service_addon_ids.add(addon_id)
+        if preserve_private_iptv:
+            service_addon_ids.discard(GIPTV_ADDON_ID)
         original_skin = _get_setting("lookandfeel.skin")
         if skin_colors is not None or skin_font is not None:
             original_skin_appearance = {}
@@ -2279,6 +2372,8 @@ def _install(name, build_id, access_code, public_build=False, local_archive=None
         progress.update(92, "KingBlap Wizard", "Replacing add-ons safely…")
         removed_addons = set(removed_addons) | {"plugin.video.xstream-player", LEGACY_SKIN_ID}
         addon_ids_to_replace = set(packages) | removed_addons
+        if preserve_private_iptv:
+            addon_ids_to_replace.discard(GIPTV_ADDON_ID)
         if keep_active_skin:
             # Keep Kodi's currently rendered skin loaded when the build already has that version.
             addon_ids_to_replace.discard(build_skin_id)
@@ -2344,7 +2439,7 @@ def _install(name, build_id, access_code, public_build=False, local_archive=None
         # devices; normal Kodi auto-updates run after this transaction.
         xbmc.executebuiltin("UpdateLocalAddons", True)
         kodi_managed_addons = set(required_dependencies) | set(platform_addons)
-        if PVR_ADDON_ID in profile_addon_data_ids:
+        if preserve_private_iptv or PVR_ADDON_ID in profile_addon_data_ids:
             # Do not start importing thousands of IPTV channels while Kodi is
             # still registering and enabling the rest of the build.
             kodi_managed_addons.discard(PVR_ADDON_ID)
@@ -2357,7 +2452,9 @@ def _install(name, build_id, access_code, public_build=False, local_archive=None
         # Wait until after the file swap and skin activation have committed.
         xbmc.executebuiltin("UpdateLocalAddons", True)
         _wait_for_addon_registration(packages.keys(), progress)
-        deferred_addons = service_addon_ids
+        deferred_addons = service_addon_ids | (
+            {GIPTV_ADDON_ID} if preserve_private_iptv else set()
+        )
         _enable_build_addons(packages.keys(), progress, deferred=deferred_addons)
         _log(
             "Verified {} packaged add-ons are enabled; Kodi services stay paused until the file swap commits.".format(
@@ -2423,6 +2520,10 @@ def _install(name, build_id, access_code, public_build=False, local_archive=None
         )
         _write_transaction_commit_marker(transaction)
         committed = True
+        try:
+            _queue_private_skin_font(build_skin_id, skin_font if persist_private_skin_font else None)
+        except OSError as marker_exc:
+            _log("Could not queue the private font for startup: {}".format(marker_exc), xbmc.LOGWARNING)
         _log("Build transaction committed; starting packaged services.")
         post_commit_failures = []
         giptv_bootstrap_warning = None
@@ -2552,7 +2653,11 @@ def _install(name, build_id, access_code, public_build=False, local_archive=None
             (
                 "The PC Kodi IPTV Simple playlist and guide URLs and add-on API defaults are included in this public release. Saved personal add-on profiles were not imported."
                 if public_build
+                else (
+                "The existing GIPTV and IPTV Simple setup was kept. Other packaged private settings were applied."
+                if preserve_private_iptv
                 else "Saved profile data for add-ons in this private build has been restored."
+            )
             ),
         )
         if skin_colors is not None or skin_font is not None:
@@ -2729,8 +2834,8 @@ def _install(name, build_id, access_code, public_build=False, local_archive=None
         else:
             _log("Build install failed: {}".format(exc), xbmc.LOGERROR)
             if isinstance(exc, AccessDenied) and not public_build:
-                ADDON.setSetting("access_code", "")
-                message = "The access code was not accepted. Enter the correct code in KingBlap Wizard settings and try again."
+                account_gate.clear()
+                message = "The private build session expired or was refused. Reopen Private Builds and try again."
             elif isinstance(exc, AccessDenied):
                 message = "The public download was refused. Try again later."
             else:
@@ -2790,7 +2895,7 @@ def _add_directory_item(handle, name, build_id, public_build=False):
     description = (
         "Public build: includes IPTV Simple playlist and guide URLs configured from the PC Kodi profile. The URLs contain credentials and are accessible to anyone who downloads the ZIP; other saved account profiles and API keys are omitted."
         if public_build
-        else "Private build: Kodi 21.3 and Kodi 22 builds are listed here. Choose the build matching this device; downloads use the access-code-protected service."
+        else "Private build: Kodi 21.3 and Kodi 22 builds are listed here. Choose the build matching this device; downloads require an authenticated KingBlap session."
     )
     item.setInfo("video", {"title": name, "plot": description})
     item_url = "{}?action=install&name={}&build={}&tier={}".format(
@@ -2802,36 +2907,51 @@ def _add_directory_item(handle, name, build_id, public_build=False):
     xbmcplugin.addDirectoryItem(handle, item_url, item, isFolder=False)
 
 
+def _private_authorization():
+    code = ADDON.getSetting("access_code").strip()
+    if not _valid_access_code(code):
+        raise ValueError("Enter your 16-digit access code in KingBlap Wizard settings.")
+    return account_gate.authorize(
+        ADDON, _path("special://profile/addon_data"), _api_url(""),
+        DEFAULT_API_URL, code,
+    )
+
+
+def _report_private_failure(error):
+    if isinstance(error, AccessDenied):
+        account_gate.clear()
+    xbmcgui.Dialog().ok("KingBlap Wizard", str(error))
+
+
 def main():
     handle = int(sys.argv[1])
     query = urllib.parse.parse_qs(sys.argv[2][1:]) if len(sys.argv) > 2 and sys.argv[2].startswith("?") else {}
-    access_code = ADDON.getSetting("access_code").strip()
     category = query.get("category", [""])[0]
-    if query.get("action") == ["install"]:
+    action = query.get("action", [""])[0]
+    if action == "sign-in":
+        try:
+            if _private_authorization():
+                xbmcgui.Dialog().ok("KingBlap Wizard", "Private sign-in verified. Open Private Builds to choose your build.")
+        except (OSError, ValueError, urllib.error.URLError) as error:
+            _report_private_failure(error)
+        xbmcplugin.endOfDirectory(handle, succeeded=True, cacheToDisc=False)
+        return
+    if action == "install":
         name = query.get("name", ["KingBlap Kodi Build"])[0]
         build_id = query.get("build", [""])[0]
         public_build = query.get("tier", [""])[0] == "public"
-        if not public_build and not access_code:
-            xbmcgui.Dialog().ok(
-                "KingBlap Wizard",
-                "Enter your access code in KingBlap Wizard settings before installing a build.",
-            )
-        elif not public_build and not _valid_access_code(access_code):
-            xbmcgui.Dialog().ok(
-                "KingBlap Wizard",
-                "The access code must be exactly 16 digits.",
-            )
-        elif not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", build_id):
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", build_id):
             xbmcgui.Dialog().ok("KingBlap Wizard", "The selected build is invalid.")
+        elif public_build:
+            _install(name, build_id, None, public_build=True)
         else:
-            local_archive = None
-            _install(
-                name,
-                build_id,
-                access_code if not public_build else None,
-                public_build=public_build,
-                local_archive=local_archive,
-            )
+            try:
+                authorization = _private_authorization()
+                if authorization:
+                    ticket, *accounts = authorization
+                    _install(name, build_id, ticket, accounts=accounts)
+            except (OSError, ValueError, urllib.error.URLError) as error:
+                _report_private_failure(error)
         xbmcplugin.endOfDirectory(handle, succeeded=True, cacheToDisc=False)
         return
 
@@ -2847,55 +2967,31 @@ def main():
             handle,
             "Private Builds",
             "private",
-            "Builds that include saved add-on profile data and require the private access code.",
+            "Sign in with your access code, AllDebrid, and Magnolia to open the private build catalog.",
         )
         xbmcplugin.endOfDirectory(handle, succeeded=True, cacheToDisc=False)
         return
 
     public_build = category == "public"
-    if not public_build and not access_code:
-        xbmcgui.Dialog().ok(
-            "KingBlap Wizard",
-            "Enter your access code in KingBlap Wizard settings, then open the wizard again.",
-        )
-        xbmcplugin.endOfDirectory(handle, succeeded=True, cacheToDisc=False)
-        return
-    if not public_build and not _valid_access_code(access_code):
-        xbmcgui.Dialog().ok(
-            "KingBlap Wizard",
-            "The access code must be exactly 16 digits. Update it in KingBlap Wizard settings.",
-        )
-        xbmcplugin.endOfDirectory(handle, succeeded=True, cacheToDisc=False)
-        return
     try:
-        builds = _get_builds(
-            access_code if not public_build else None,
-            public_build=public_build,
-        )
-        for build_id, name in builds:
-            _add_directory_item(handle, name, build_id, public_build=public_build)
-        if not builds:
-            message = (
-                "Public builds are available for Kodi 21.3 and Kodi 22."
-                if public_build and KODI_MAJOR not in (21, 22)
-                else "No {} builds are listed right now.".format(category)
-            )
-            xbmcgui.Dialog().ok(
-                "KingBlap Wizard",
-                message,
-            )
-    except AccessDenied:
-        if not public_build:
-            ADDON.setSetting("access_code", "")
-            message = "The access code was not accepted. Enter the correct code in KingBlap Wizard settings and try again."
+        authorization = None if public_build else _private_authorization()
+        if public_build or authorization:
+            builds = _get_builds(authorization[0] if authorization else None, public_build=public_build)
+            for build_id, name in builds:
+                _add_directory_item(handle, name, build_id, public_build=public_build)
+            if not builds:
+                message = (
+                    "Public builds are available for Kodi 21.3 and Kodi 22."
+                    if public_build and KODI_MAJOR not in (21, 22)
+                    else "No {} builds are listed right now.".format(category)
+                )
+                xbmcgui.Dialog().ok("KingBlap Wizard", message)
+    except (OSError, ValueError, urllib.error.URLError) as error:
+        if public_build:
+            _log("Could not load the public build list.", xbmc.LOGERROR)
+            xbmcgui.Dialog().ok("KingBlap Wizard", "Could not load the public build list.")
         else:
-            message = "The public build endpoint refused the request. Try again later."
-        xbmcgui.Dialog().ok("KingBlap Wizard", message)
-    except (OSError, ValueError, urllib.error.URLError) as exc:
-        _log("Could not load build list: {}".format(exc), xbmc.LOGERROR)
-        xbmcgui.Dialog().ok(
-            "KingBlap Wizard", "Could not load the build list.\n\n{}".format(exc)
-        )
+            _report_private_failure(error)
     xbmcplugin.endOfDirectory(handle, succeeded=True, cacheToDisc=False)
 
 

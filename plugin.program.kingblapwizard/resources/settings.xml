@@ -14,6 +14,34 @@
             <hidden>true</hidden>
           </control>
         </setting>
+        <setting id="magnolia_server" type="string" label="30007" help="30010">
+          <level>0</level><default />
+          <constraints><allowempty>true</allowempty></constraints>
+          <control type="edit" format="string"><heading>30007</heading></control>
+        </setting>
+        <setting id="magnolia_username" type="string" label="30008">
+          <level>0</level><default />
+          <constraints><allowempty>true</allowempty></constraints>
+          <control type="edit" format="string"><heading>30008</heading></control>
+        </setting>
+        <setting id="magnolia_password" type="string" label="30009">
+          <level>0</level><default />
+          <constraints><allowempty>true</allowempty></constraints>
+          <control type="edit" format="string"><heading>30009</heading><hidden>true</hidden></control>
+        </setting>
+        <setting id="verify_private_accounts" type="action" label="30011">
+          <level>0</level>
+          <data>RunPlugin(plugin://plugin.program.kingblapwizard/?action=sign-in)</data>
+          <control type="button" format="action" />
+        </setting>
+        <setting id="alldebrid_key" type="string" label="30012">
+          <level>4</level><default />
+          <constraints><allowempty>true</allowempty></constraints>
+        </setting>
+        <setting id="alldebrid_username" type="string" label="30012">
+          <level>4</level><default />
+          <constraints><allowempty>true</allowempty></constraints>
+        </setting>
       </group>
       <group id="2" label="30004">
         <setting id="api_url" type="string" label="30005" help="30006">

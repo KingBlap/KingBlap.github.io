@@ -42,6 +42,9 @@ PRIVATE_MEMORY_POLICY_PATH = xbmcvfs.translatePath(
 PENDING_COMMIT_PATH = xbmcvfs.translatePath(
     "special://profile/addon_data/{}/pending-commit-addons.json".format(ADDON_ID)
 )
+PRIVATE_FONT_PATH = xbmcvfs.translatePath(
+    "special://profile/addon_data/{}/pending-private-font.json".format(ADDON_ID)
+)
 LOAD_TIMEOUT = 60
 CONFIRMATION_GRACE = 13
 
@@ -613,6 +616,48 @@ def _configured_supported_skin():
         return None
 
 
+def _apply_pending_private_font(monitor):
+    """Reapply the installed private font until Kodi saves it to the profile."""
+    try:
+        with open(PRIVATE_FONT_PATH, "r", encoding="utf-8") as marker_file:
+            marker = json.load(marker_file)
+        if not isinstance(marker, dict):
+            raise ValueError("Invalid private font request.")
+        skin = marker.get("skin")
+        font = marker.get("font")
+        if skin not in SUPPORTED_SKINS or font != "Massive":
+            raise ValueError("Invalid private skin or font in startup request.")
+        if xbmc.getSkinDir() != skin or _configured_supported_skin() != skin:
+            return
+
+        current = _jsonrpc("Settings.GetSettingValue", {"setting": "lookandfeel.font"})
+        if current.get("value") != font:
+            if monitor.waitForAbort(2):
+                return
+            if xbmc.getSkinDir() != skin or _configured_supported_skin() != skin:
+                return
+            if _jsonrpc("Settings.SetSettingValue", {
+                "setting": "lookandfeel.font",
+                "value": font,
+            }) is not True:
+                raise RuntimeError("Kodi could not select the private font.")
+            _log("Selected the private Xonfluence font at startup.")
+            return
+
+        settings_path = xbmcvfs.translatePath("special://profile/guisettings.xml")
+        settings = ET.parse(settings_path).getroot()
+        saved_skin = settings.findtext(".//setting[@id='lookandfeel.skin']")
+        saved_font = settings.find(".//setting[@id='lookandfeel.font']")
+        if saved_skin == skin and saved_font is not None and saved_font.text == font:
+            if saved_font.get("default") != "true":
+                os.remove(PRIVATE_FONT_PATH)
+                _log("Verified the private Xonfluence font is selected and saved.")
+    except FileNotFoundError:
+        pass
+    except (OSError, RuntimeError, TypeError, ValueError, ET.ParseError) as exc:
+        _log("Could not verify the private font at startup: {}".format(exc), xbmc.LOGWARNING)
+
+
 def main():
     global SKIN_ID
     monitor = xbmc.Monitor()
@@ -672,6 +717,7 @@ def main():
         if time.monotonic() - last_pending_commit_check >= 15:
             _enable_pending_commit_addons()
             last_pending_commit_check = time.monotonic()
+        _apply_pending_private_font(monitor)
         if monitor.waitForAbort(2):
             break
 

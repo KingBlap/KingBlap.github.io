@@ -20,8 +20,8 @@ msgid "Private build access code"
 msgstr "Private build access code"
 
 msgctxt "#30003"
-msgid "Enter your 16-digit code to show the private build. Kodi stores this code in the add-on profile."
-msgstr "Enter your 16-digit code to show the private build. Kodi stores this code in the add-on profile."
+msgid "Enter your 16-digit code, then verify your AllDebrid and Magnolia sign-ins."
+msgstr "Enter your 16-digit code, then verify your AllDebrid and Magnolia sign-ins."
 
 msgctxt "#30004"
 msgid "Advanced build service"
@@ -34,3 +34,27 @@ msgstr "Build service URL"
 msgctxt "#30006"
 msgid "HTTPS API base URL used to list and download private builds. Change only if you were given a different service URL."
 msgstr "HTTPS API base URL used to list and download private builds. Change only if you were given a different service URL."
+
+msgctxt "#30007"
+msgid "Magnolia server address"
+msgstr "Magnolia server address"
+
+msgctxt "#30008"
+msgid "Magnolia username"
+msgstr "Magnolia username"
+
+msgctxt "#30009"
+msgid "Magnolia password"
+msgstr "Magnolia password"
+
+msgctxt "#30010"
+msgid "Enter the Magnolia address provided for your GIPTV account."
+msgstr "Enter the Magnolia address provided for your GIPTV account."
+
+msgctxt "#30011"
+msgid "Verify private build sign-in"
+msgstr "Verify private build sign-in"
+
+msgctxt "#30012"
+msgid "AllDebrid account"
+msgstr "AllDebrid account"
