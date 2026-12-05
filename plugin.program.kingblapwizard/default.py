@@ -22,7 +22,7 @@ import xbmcgui
 import xbmcplugin
 import xbmcvfs
 
-from resources.lib import account_gate, account_profiles, resolveurl_compat
+from resources.lib import account_gate, account_profiles, all_debrid_transfer_compat, resolveurl_compat
 
 
 ADDON = xbmcaddon.Addon()
@@ -1984,6 +1984,11 @@ def _repair_all_debrid_playback(addon_paths):
     for addon_id, path in addon_paths.items():
         try:
             status = resolveurl_compat.patch_addon(path)
+            if status == "patched":
+                repaired = True
+            if (addon_id in all_debrid_transfer_compat.PLAYBACK_ADDON_IDS
+                    and status in ("patched", "already-supported")):
+                status = all_debrid_transfer_compat.patch_addon(path)
         except (OSError, RuntimeError, SyntaxError, ValueError):
             status = "unsupported"
         if status == "patched":
@@ -2294,7 +2299,8 @@ def _install(name, build_id, ticket, public_build=False, local_archive=None, acc
             _, playback_deferred = _repair_all_debrid_playback({
                 addon_id: os.path.join(staged_addons, addon_id)
                 for addon_id in resolveurl_compat.PLAYBACK_ADDON_IDS
-                if addon_id in packages and addon_id not in disabled
+                if addon_id in packages
+                and (addon_id not in disabled or addon_id in all_debrid_transfer_compat.PLAYBACK_ADDON_IDS)
             })
         if accounts and not public_build and profile_mode == PROFILE_DATA_MODE:
             account_profiles.apply(
