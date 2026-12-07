@@ -1,0 +1,30 @@
+# Historical public builds remain in Git. Publish only the build parts used by the current Wizard.
+exclude:
+  - builds/public/KingBlapKodiPublicBuild-21.3-1.0.22.zip.part001
+  - builds/public/KingBlapKodiPublicBuild-21.3-1.0.22.zip.part002
+  - builds/public/KingBlapKodiPublicBuild-21.3-1.0.22.zip.part003
+  - builds/public/KingBlapKodiPublicBuild-21.3-1.0.23.zip.part001
+  - builds/public/KingBlapKodiPublicBuild-21.3-1.0.29.zip.part001
+  - builds/public/KingBlapKodiPublicBuild-21.3-1.0.29.zip.part002
+  - builds/public/KingBlapKodiPublicBuild-21.3-1.0.31.zip.part001
+  - builds/public/KingBlapKodiPublicBuild-21.3-1.0.31.zip.part002
+  - builds/public/KingBlapKodiPublicBuild-21.3-1.0.33.zip.part001
+  - builds/public/KingBlapKodiPublicBuild-21.3-1.0.33.zip.part002
+  - builds/public/KingBlapKodiPublicBuild-21.3-1.0.34.zip.part001
+  - builds/public/KingBlapKodiPublicBuild-21.3-1.0.34.zip.part002
+  - builds/public/KingBlapKodiPublicBuild-21.3-1.0.35.zip.part001
+  - builds/public/KingBlapKodiPublicBuild-21.3-1.0.35.zip.part002
+  - builds/public/KingBlapKodiPublicBuild-22-1.0.22.zip.part001
+  - builds/public/KingBlapKodiPublicBuild-22-1.0.22.zip.part002
+  - builds/public/KingBlapKodiPublicBuild-22-1.0.22.zip.part003
+  - builds/public/KingBlapKodiPublicBuild-22-1.0.23.zip.part001
+  - builds/public/KingBlapKodiPublicBuild-22-1.0.29.zip.part001
+  - builds/public/KingBlapKodiPublicBuild-22-1.0.29.zip.part002
+  - builds/public/KingBlapKodiPublicBuild-22-1.0.31.zip.part001
+  - builds/public/KingBlapKodiPublicBuild-22-1.0.31.zip.part002
+  - builds/public/KingBlapKodiPublicBuild-22-1.0.33.zip.part001
+  - builds/public/KingBlapKodiPublicBuild-22-1.0.33.zip.part002
+  - builds/public/KingBlapKodiPublicBuild-22-1.0.34.zip.part001
+  - builds/public/KingBlapKodiPublicBuild-22-1.0.34.zip.part002
+  - builds/public/KingBlapKodiPublicBuild-22-1.0.35.zip.part001
+  - builds/public/KingBlapKodiPublicBuild-22-1.0.35.zip.part002
