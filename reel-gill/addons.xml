@@ -1,0 +1,19 @@
+<?xml version='1.0' encoding='utf-8'?>
+<addons>
+  <addon id="script.reelgill.wizard" name="Reel Gill Wizard" version="1.1.2" provider-name="KingBlap">
+    <requires>
+      <import addon="xbmc.python" version="3.0.0" />
+    </requires>
+    <extension point="xbmc.python.script" library="default.py">
+      <provides>executable</provides>
+    </extension>
+    <extension point="xbmc.addon.metadata">
+      <summary lang="en_GB">Install the current Reel Gill Private Build</summary>
+      <description lang="en_GB">Download and install the current Reel Gill Private Build for Windows.</description>
+      <platform>windows</platform>
+      <assets>
+        <icon>icon.png</icon>
+      </assets>
+    </extension>
+  </addon>
+</addons>
